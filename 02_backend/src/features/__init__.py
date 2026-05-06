@@ -1,0 +1,1 @@
+from .core import objects_from_masks

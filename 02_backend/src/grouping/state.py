@@ -1,0 +1,271 @@
+from typing import Any, Dict, List
+from dataclasses import dataclass
+import numpy as np
+import cv2
+
+from config import GroupingConfig
+
+from .graph import _build_overlap_components, _precompute_contacts
+from .assignment import _apply_component_constraints, _dpos
+
+@dataclass
+class GroupingContext:
+    objs: List[Dict[str, Any]]
+    qrs: List[Dict[str, Any]]
+    W: int
+    H: int
+    config: GroupingConfig
+
+    SH: np.ndarray
+    SZ: np.ndarray
+    DT: List[np.ndarray]
+    SHz: np.ndarray
+
+    MASKS: List[np.ndarray]
+    masks_u8: List[np.ndarray]
+    dilated_masks_u8: List[np.ndarray]
+
+    matchshape_mat: np.ndarray
+    contacts: List[List[tuple[int, int]]]
+    dpos_mat: np.ndarray
+
+@dataclass
+class GroupingState:
+    assign: np.ndarray
+    proto_sh: np.ndarray
+    proto_sz: np.ndarray
+    anchor: List[int]
+    components: List[List[int]]
+    comp_forced_group: Dict[int, int]
+
+def _prepare_context(objs, qrs, W, H, config) -> GroupingContext:
+    SH, SZ, DT, CNT, MASKS, masks_u8, dilated_masks_u8, matchshape_mat = _extract_features(objs, config)
+    contacts = _precompute_contacts(masks_u8, dilated_masks_u8)
+    dpos_mat = _precompute_dpos(objs, qrs, DT, W, H, config)
+    SHz = _normalize_shape_features(SH, config)
+
+    return GroupingContext(
+        objs=objs,
+        qrs=qrs,
+        W=W,
+        H=H,
+        config=config,
+        SH=SH,
+        SHz=SHz,
+        SZ=SZ,
+        DT=DT,
+        MASKS=MASKS,
+        masks_u8=masks_u8,
+        dilated_masks_u8=dilated_masks_u8,
+        matchshape_mat=matchshape_mat,
+        contacts=contacts,
+        dpos_mat=dpos_mat,
+    )
+
+def _initialize_state(ctx: GroupingContext) -> GroupingState:
+    anchor, forced = _select_anchors(ctx)
+
+    proto_sh = np.zeros((len(ctx.qrs), ctx.SHz.shape[1]), dtype=np.float32)
+    proto_sz = np.zeros((len(ctx.qrs), ctx.SZ.shape[1]), dtype=np.float32)
+
+    mean_sh = ctx.SHz.mean(axis=0)
+    mean_sz = ctx.SZ.mean(axis=0)
+
+    for k, i in enumerate(anchor):
+        if i is not None:
+            proto_sh[k] = ctx.SHz[i]
+            proto_sz[k] = ctx.SZ[i]
+        else:
+            proto_sh[k] = mean_sh
+            proto_sz[k] = mean_sz
+
+    assign = _initialize_assignment(ctx)
+
+    components = _build_overlap_components(
+        ctx.objs,
+        ctx.masks_u8,
+        ctx.dilated_masks_u8,
+        ctx.config,
+    )
+
+    comp_forced_group = _apply_component_constraints(
+        components,
+        forced,
+        assign,
+        ctx, 
+    )
+
+    return GroupingState(
+        assign=assign,
+        proto_sh=proto_sh,
+        proto_sz=proto_sz,
+        anchor=anchor,
+        components=components,
+        comp_forced_group=comp_forced_group,
+    )
+
+def _initialize_assignment(ctx: GroupingContext) -> np.ndarray:
+    N = len(ctx.objs)
+    assign = np.zeros(N, np.int32)
+
+    for i in range(N):
+        assign[i] = int(np.argmin(ctx.dpos_mat[i]))
+
+    return assign
+
+def _select_anchors(ctx: GroupingContext):
+    K = len(ctx.qrs)
+
+    anchor = [None] * K
+    forced = {}
+    used = set()
+
+    for k, q in enumerate(ctx.qrs):
+        x, y = _qr_to_pixel(q, ctx.W, ctx.H)
+
+        inside = _objects_in_bbox(x, y, ctx.objs, ctx.MASKS, used, ctx.config)
+
+        if len(inside) == 1:
+            i = inside[0]
+
+        elif len(inside) > 1:
+            i = _best_object(inside, k, ctx)
+
+        else:
+            i = _closest_object(k, ctx, used)
+
+        anchor[k] = i
+
+        if i is not None:
+            forced[i] = k
+            if ctx.config.enforce_unique_anchor:
+                used.add(ctx.objs[i]["id"])
+
+    return anchor, forced
+
+def _qr_to_pixel(q, W, H):
+    qx, qy = q["center"]
+    return (
+        int(np.clip(round(qx), 0, W - 1)),
+        int(np.clip(round(qy), 0, H - 1)),
+    )
+
+def _objects_in_bbox(x, y, objs, masks, used, config):
+    inside = []
+
+    for i, mk in enumerate(masks):
+        if mk is None:
+            continue
+
+        if config.enforce_unique_anchor and objs[i]["id"] in used:
+            continue
+
+        bx1, by1, bx2, by2 = objs[i]["bbox"]
+        if bx1 <= x <= bx2 and by1 <= y <= by2:
+            inside.append(i)
+
+    return inside
+
+def _best_object(candidates, k, ctx: GroupingContext):
+    return min(
+        candidates,
+        key=lambda i: (
+            ctx.dpos_mat[i, k],
+            -float(np.sum(ctx.masks_u8[i])) if ctx.masks_u8[i] is not None else 0.0,
+        ),
+    )
+
+def _closest_object(k, ctx: GroupingContext, used):
+    best, bestv = None, None
+
+    for i, o in enumerate(ctx.objs):
+        if ctx.config.enforce_unique_anchor and o["id"] in used:
+            continue
+
+        v = ctx.dpos_mat[i, k]
+
+        if bestv is None or v < bestv:
+            best, bestv = i, v
+
+    return best
+
+def _precompute_dpos(objs, qrs, DT, W, H, config):
+    N, K = len(objs), len(qrs)
+    mat = np.zeros((N, K), dtype=np.float32)
+
+    for i in range(N):
+        for k, q in enumerate(qrs):
+            mat[i, k] = _dpos(i, q, DT, W, H, config)
+
+    return mat
+
+def _precompute_matchshape_matrix(contours):
+    n = len(contours)
+    mat = np.full((n, n), np.nan, dtype=np.float32)
+
+    for i in range(n):
+        mat[i, i] = 0.0
+        if contours[i] is None:
+            continue
+        for j in range(i + 1, n):
+            if contours[j] is None:
+                continue
+            d = float(cv2.matchShapes(contours[i], contours[j], cv2.CONTOURS_MATCH_I1, 0.0))
+            mat[i, j] = d
+            mat[j, i] = d
+
+    return mat
+
+def _precompute_mask_variants(masks, touch_margin):
+    kernel = None
+    if touch_margin > 0:
+        kernel = np.ones((2 * touch_margin + 1, 2 * touch_margin + 1), np.uint8)
+
+    masks_u8 = []
+    dilated_masks_u8 = []
+
+    for m in masks:
+        if m is None:
+            masks_u8.append(None)
+            dilated_masks_u8.append(None)
+            continue
+
+        mu8 = m.astype(np.uint8)
+        masks_u8.append(mu8)
+
+        if kernel is not None:
+            dilated_masks_u8.append(cv2.dilate(mu8, kernel, iterations=1))
+        else:
+            dilated_masks_u8.append(mu8)
+
+    return masks_u8, dilated_masks_u8
+
+def _extract_features(
+    objs: List[Dict[str, Any]],
+    config: GroupingConfig,
+):
+    SH = np.stack([o["shape_feat"] for o in objs], axis=0).astype(np.float32)
+    SZ = np.stack([o["size_feat"] for o in objs], axis=0).astype(np.float32)
+    DT = [o["dist_tf"] for o in objs]
+    CNT = [o.get("contour") for o in objs]
+    MASKS = [o.get("mask") for o in objs]
+
+    masks_u8, dilated_masks_u8 = _precompute_mask_variants(
+        MASKS,
+        touch_margin=int(config.touch_margin),
+    )
+
+    matchshape_mat = _precompute_matchshape_matrix(CNT)
+
+    return SH, SZ, DT, CNT, MASKS, masks_u8, dilated_masks_u8, matchshape_mat
+
+def _normalize_shape_features(
+    SH: np.ndarray,
+    config: GroupingConfig,
+) -> np.ndarray:
+    if not config.enable_shape_normalization:
+        return SH.copy()
+
+    SHm = SH.mean(axis=0, keepdims=True)
+    SHs = SH.std(axis=0, keepdims=True) + 1e-6
+    return (SH - SHm) / SHs

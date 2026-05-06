@@ -133,7 +133,38 @@ def _detect_decode_zxing(
         raise RuntimeError("zxing-cpp is not installed") from e
 
     def run(img):
-        return [r for r in zxingcpp.read_barcodes(img) if r.format == zxingcpp.BarcodeFormat.QRCode]
+        h0, w0 = image_bgr.shape[:2]
+        h, w = img.shape[:2]
+        scale_x = w0 / w
+        scale_y = h0 / h
+
+        raw = [r for r in zxingcpp.read_barcodes(img) if r.format == zxingcpp.BarcodeFormat.QRCode]
+
+        detections: List[Dict[str, Any]] = []
+        for r in raw:
+            text = (getattr(r, "text", "") or "").strip()
+
+            poly = None
+            pos = getattr(r, "position", None)
+            if pos is not None:
+                try:
+                    poly = np.array(
+                        [
+                            (pos.top_left.x, pos.top_left.y),
+                            (pos.top_right.x, pos.top_right.y),
+                            (pos.bottom_right.x, pos.bottom_right.y),
+                            (pos.bottom_left.x, pos.bottom_left.y),
+                        ],
+                        dtype=np.float32,
+                    )
+                    poly[:, 0] *= scale_x
+                    poly[:, 1] *= scale_y
+                except Exception:
+                    poly = None
+
+            detections.append(_as_detection(text, poly))
+
+        return detections
 
     results = run(image_bgr) if not preprocessing else []
     if preprocessing:
@@ -142,29 +173,7 @@ def _detect_decode_zxing(
             if matches_expected(results, expected):
                 break
 
-    detections: List[Dict[str, Any]] = []
-    for r in results:
-        text = (getattr(r, "text", "") or "").strip()
-
-        poly = None
-        pos = getattr(r, "position", None)
-        if pos is not None:
-            try:
-                poly = np.array(
-                    [
-                        (pos.top_left.x, pos.top_left.y),
-                        (pos.top_right.x, pos.top_right.y),
-                        (pos.bottom_right.x, pos.bottom_right.y),
-                        (pos.bottom_left.x, pos.bottom_left.y),
-                    ],
-                    dtype=np.float32,
-                )
-            except Exception:
-                poly = None
-
-        detections.append(_as_detection(text, poly))
-
-    return detections, matches_expected(detections, expected)
+    return results, matches_expected(results, expected)
 
 
 def _detect_decode_wechat(
@@ -182,8 +191,14 @@ def _detect_decode_wechat(
     scanner.setScaleFactor(0.4)
 
     def run(img):
+        h0, w0 = image_bgr.shape[:2]
+
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+        h, w = img.shape[:2]
+        scale_x = w0 / w
+        scale_y = h0 / h
 
         texts, polys = scanner.detectAndDecode(img)
         if polys is None or len(polys) == 0:
@@ -193,6 +208,8 @@ def _detect_decode_wechat(
         for i, poly in enumerate(polys):
             text = (texts[i] if texts and i < len(texts) else "") or ""
             poly_np = np.asarray(poly, dtype=np.float32).reshape(4, 2)
+            poly_np[:, 0] *= scale_x
+            poly_np[:, 1] *= scale_y
             out.append(_as_detection(text, poly_np))
         return out
 

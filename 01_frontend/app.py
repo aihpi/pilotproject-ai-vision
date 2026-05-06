@@ -1,0 +1,1305 @@
+import gradio as gr
+import cv2
+import sys
+from pathlib import Path
+import csv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_SRC = PROJECT_ROOT / "02_backend" / "src"
+sys.path.insert(0, str(BACKEND_SRC))
+
+from pipeline import process_image, load_image
+from config import GroupingConfig, BarcodeConfig, QrConfig
+
+
+def get_csv_columns(file_obj):
+    if file_obj is None:
+        return []
+
+    with open(file_obj, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        return reader.fieldnames or []
+
+
+def update_column_dropdowns(file_obj, current_file, current_anchor, current_count, current_name):
+    cols = get_csv_columns(file_obj)
+
+    def keep_or_reset(val):
+        return gr.update(choices=cols, value=val if val in cols else None)
+
+    return (
+        keep_or_reset(current_file),
+        keep_or_reset(current_anchor),
+        keep_or_reset(current_count),
+        keep_or_reset(current_name),
+    )
+
+
+def build_config(
+    size_tolerance,
+    shape_tolerance,
+    size_influence,
+    shape_influence,
+    qr_proximity_influence,
+    neighbor_influence,
+    remove_outliers,
+    remove_unusual_size,
+    remove_unusual_shape,
+    remove_unusual_texture,
+    remove_unusual_color,
+    remove_reflections,
+):
+    return GroupingConfig(
+        alpha=float(qr_proximity_influence),
+        beta=float(shape_influence),
+        gamma=float(size_influence),
+        neighbor_weight=float(neighbor_influence),
+        axis_gate=float(size_tolerance),
+        matchshape_gate=float(shape_tolerance),
+        enable_final_reject=bool(remove_outliers),
+        enable_size_gate=bool(remove_unusual_size),
+        enable_matchshape_gate=bool(remove_unusual_shape),
+        use_texture_reject=bool(remove_unusual_texture),
+        use_highlight_reject=bool(remove_reflections),
+        color_weight=0.35 if remove_unusual_color else 0.0,
+    )
+
+
+def analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop):
+    reasons = []
+
+    if nqr == 0:
+        reasons.append("No QR code detected.")
+    if nkept == 0:
+        reasons.append("No objects segmented.")
+    if len(rejected) > 0:
+        reasons.append(f"{len(rejected)} object(s) were rejected by the filtering logic.")
+    if ndrop > 0:
+        reasons.append(f"{ndrop} mask(s) were already discarded during segmentation (too small/too large).")
+
+    expected_keys = set(expected_groups.keys())
+    got_keys = set(got.keys())
+
+    missing_qrs = sorted(expected_keys - got_keys)
+    unexpected_qrs = sorted(got_keys - expected_keys)
+
+    if missing_qrs:
+        reasons.append("Expected material number(s) not detected: " + ", ".join(missing_qrs))
+    if unexpected_qrs:
+        reasons.append("Unexpected detected material number(s): " + ", ".join(unexpected_qrs))
+
+    for qr in sorted(expected_keys & got_keys):
+        entry = expected_groups.get(qr, {})
+        expected_count = int(entry.get("count", 0))
+        actual_count = int(got.get(qr, 0))
+
+        if actual_count < expected_count:
+            reasons.append(f"{qr}: too few objects detected ({actual_count}/{expected_count}).")
+        elif actual_count > expected_count:
+            reasons.append(f"{qr}: too many objects detected ({actual_count}/{expected_count}).")
+
+    if not reasons:
+        reasons.append("No issues detected. Result is consistent.")
+
+    return reasons
+
+
+def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True):
+    # Trust color logic
+    if trust_score > 0.75:
+        trust_text = "High Reliability"
+        trust_color = "#16a34a"   # green
+        trust_bg = "#56b57c"
+    elif trust_score > 0.5:
+        trust_text = "Moderate Reliability"
+        trust_color = "#ca8a04"   # yellow
+        trust_bg = "#fde68a"
+    else:
+        trust_text = "Low Reliability"
+        trust_color = "#6d1414"   # red
+        trust_bg = "#E06868"
+    
+    cards = []
+    overall_ok = True
+
+    has_csv_data = bool(expected_groups)
+
+    if not has_qrs:
+        total_detected = sum(int(v) for v in got.values())
+        total_expected = sum(int(e.get("count", 0)) for e in expected_groups.values())
+
+
+
+        if has_csv_data:
+            ok = total_detected == total_expected
+            overall_ok = ok
+            border = "#16a34a" if ok else "#6d1414"
+            bg = "#56b57c" if ok else "#E06868"
+            status = "OK" if ok else "FAILED"
+
+            diff_text = ""
+            if not ok:
+                if total_detected < total_expected:
+                    diff_text = f"<div style='margin-top:6px;'>Reason: Too few objects detected ({total_detected} of {total_expected}).</div>"
+                else:
+                    diff_text = f"<div style='margin-top:6px;'>Reason: Too many objects detected ({total_detected} of {total_expected}).</div>"
+
+            cards.append(f"""
+            <div style="
+                border: 1px solid {border};
+                background: {bg};
+                color: #e5e7eb;
+                border-radius: 14px;
+                padding: 16px;
+                margin-bottom: 12px;
+                box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+            ">
+                <div style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">
+                    No QR code detected — Total count
+                </div>
+                <div>Expected Count: <b>{total_expected}</b></div>
+                <div>Actual Count: <b>{total_detected}</b></div>
+                {diff_text}
+                <div style="margin-top: 10px; font-weight: 700; color: {border};">
+                    {status}
+                </div>
+            </div>
+            """)
+        else:
+            cards.append(f"""
+            <div style="
+                border: 1px solid #94a3b8;
+                background: #475569;
+                color: #e5e7eb;
+                border-radius: 14px;
+                padding: 16px;
+                margin-bottom: 12px;
+                box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+            ">
+                <div style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">
+                    No QR code detected
+                </div>
+                <div>Detected Count: <b>{total_detected}</b></div>
+                <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
+                    No reference data provided.
+                </div>
+            </div>
+            """)
+            overall_ok = None
+        all_qrs = []
+    elif not has_csv_data:
+        for qr in sorted(got.keys()):
+            ist = int(got.get(qr, 0))
+            cards.append(f"""
+            <div style="
+                border: 1px solid #94a3b8;
+                background: #475569;
+                color: #e5e7eb;
+                border-radius: 14px;
+                padding: 16px;
+                margin-bottom: 12px;
+                box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+            ">
+                <div style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">
+                    Materialnummer: {qr}
+                </div>
+                <div>Detected Count: <b>{ist}</b></div>
+                <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
+                    No reference data provided.
+                </div>
+            </div>
+            """)
+        overall_ok = None
+        all_qrs = []
+    else:
+        all_qrs = sorted(set(got.keys()) | set(expected_groups.keys()))
+
+    for qr in all_qrs:
+        ist = int(got.get(qr, 0))
+        entry = expected_groups.get(qr, {})
+        name= entry.get("name", "")
+        soll = int(entry.get("count", 0))
+        ok = ist == soll
+        overall_ok = overall_ok and ok
+
+        border = "#16a34a" if ok else "#6d1414"
+        bg = "#56b57c" if ok else "#E06868"
+        status = "OK" if ok else "FAILED"
+        text_color = "#052e16" if ok else "#fef2f2"
+
+        diff_text = ""
+        if not ok:
+            if ist < soll:
+                diff_text = f"<div style='margin-top:6px;'>Reason: Too few objects detected ({ist} of {soll}).</div>"
+            else:
+                diff_text = f"<div style='margin-top:6px;'>Reason: Too many objects detected ({ist} of {soll}).</div>"
+
+        cards.append(f"""
+        <div style="
+            border: 1px solid {border};
+            background: {bg};
+            color: #e5e7eb;
+            border-radius: 14px;
+            padding: 16px;
+            margin-bottom: 12px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+        ">
+            <div style="font-size: 18px; font-weight: 700; margin-bottom: 8px;">
+                Materialnummer: {qr} Materialname {name}
+            </div>
+            <div>Expected Count: <b>{soll}</b></div>
+            <div>Actual Count: <b>{ist}</b></div>
+            {diff_text}
+            <div style="margin-top: 10px; font-weight: 700; color: {border};">
+                {status}
+            </div>
+        </div>
+        """)
+
+    if overall_ok is None:
+        overall_text = "No reference data"
+        overall_color = "#94a3b8"
+        overall_bg = "#475569"
+    elif overall_ok:
+        overall_text = "Inventory OK"
+        overall_color = "#16a34a"
+        overall_bg = "#56b57c"
+    else:
+        overall_text = "Inventory failed"
+        overall_color = "#6d1414"
+        overall_bg = "#E06868"
+
+
+    failure_block = ""
+    if failure_reasons and overall_ok is False:
+        items = "".join([f"<li style='margin-bottom:6px;'>{r}</li>" for r in failure_reasons])
+        failure_block = f"""
+        <div style="
+            border: 1px solid #6d1414;
+            background: #E06868;
+            color: #e5e7eb;
+            border-radius: 14px;
+            padding: 16px;
+            margin-bottom: 12px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+        ">
+            <div style="font-size: 18px; font-weight: 700; margin-bottom: 10px;">
+                Possible Failure Reasons
+            </div>
+            <ul style="margin: 0; padding-left: 20px;">
+                {items}
+            </ul>
+        </div>
+        """
+
+    header = f"""
+    <div style="
+        border: 1px solid {overall_color};
+        border-radius: 14px;
+        padding: 16px;
+        margin-bottom: 16px;
+        font-size: 20px;
+        font-weight: 700;
+        color: {overall_color};
+        background: {overall_bg};
+    ">
+        {overall_text}
+    </div>
+    """
+
+    trust_block = f"""
+    <div style="
+        border: 1px solid {trust_color};
+        border-radius: 14px;
+        padding: 16px;
+        margin-bottom: 16px;
+        font-size: 18px;
+        font-weight: 700;
+        color: {trust_color};
+        background: {trust_bg};
+    ">
+        Reliability Score: {trust_score:.2f} — {trust_text}
+    </div>
+    """
+
+    return trust_block + header + failure_block + "".join(cards)
+
+
+def load_expected(file_obj, mapping):
+    data = {}
+
+    if file_obj is None:
+        return data
+
+    file_col = mapping.get("filename")
+    anchor_col = mapping.get("anchor")
+    count_col = mapping.get("expected_count")
+    name_col = mapping.get("object_name")
+
+    if not file_col or not anchor_col:
+        return data
+
+    with open(file_obj, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            filename = (row.get(file_col) or "").strip()
+            anchor = (row.get(anchor_col) or "").strip()
+            if not filename or not anchor:
+                continue
+
+            count_raw = (row.get(count_col) or "0").strip() if count_col else "0"
+            try:
+                count = int(float(count_raw))
+            except (ValueError, TypeError):
+                count = 0
+
+            entry = {
+                "count": count,
+                "name": (row.get(name_col) or "").strip() if name_col else "",
+            }
+
+            data.setdefault(filename, {})[anchor] = entry
+
+    return data
+
+wechat_models = {
+    "detect_prototxt": "04_models/wechat_qr/detect.prototxt",
+    "detect_caffemodel": "04_models/wechat_qr/detect.caffemodel",
+    "sr_prototxt": "04_models/wechat_qr/sr.prototxt",
+    "sr_caffemodel": "04_models/wechat_qr/sr.caffemodel",
+}
+
+
+def run_pipeline(
+    image_path,
+    min_object_size,
+    max_object_size,
+    prompt_text,
+    size_tolerance,
+    shape_tolerance,
+    size_influence,
+    shape_influence,
+    qr_proximity_influence,
+    neighbor_influence,
+    remove_outliers,
+    remove_unusual_size,
+    remove_unusual_shape,
+    remove_unusual_texture,
+    remove_unusual_color,
+    remove_reflections,
+    csv_file,
+    col_file,
+    col_anchor,
+    col_count,
+    col_name,
+    use_qr_anchor,
+    use_barcode_anchor,
+    ):
+    if image_path is None:
+        return None, "<div style='color:#fca5a5;'>No image chosen.</div>"
+
+    mapping = {
+        "filename": col_file,
+        "anchor": col_anchor,
+        "expected_count": col_count,
+        "object_name": col_name,
+    }
+
+    bgr, rgb = load_image(image_path)
+    filename = Path(image_path).name
+
+    config = build_config(
+    size_tolerance,
+    shape_tolerance,
+    size_influence,
+    shape_influence,
+    qr_proximity_influence,
+    neighbor_influence,
+    remove_outliers,
+    remove_unusual_size,
+    remove_unusual_shape,
+    remove_unusual_texture,
+    remove_unusual_color,
+    remove_reflections,
+    )
+
+    qr_config = QrConfig(
+        enabled=bool(use_qr_anchor),
+        wechat_models=wechat_models,
+    )
+    barcode_config = BarcodeConfig(enabled=bool(use_barcode_anchor))
+
+    dbg, groups, rejected, nqr, nkept, ndrop, trust_score = process_image(
+        bgr,
+        rgb,
+        config=config,
+        prompts=tuple(p.strip() for p in prompt_text.split(",") if p.strip()),
+        min_area_frac=min_object_size / 100.0,
+        max_area_frac=max_object_size / 100.0,
+        qr_config=qr_config,
+        barcode_config=barcode_config,
+    )
+
+
+
+    got = {}
+    for i, g in enumerate(groups):
+        qr = g.get("qr")
+
+        if qr and qr.get("text"):
+            key = qr["text"]
+        else:
+            key = f"[Objektnummer]"
+
+        got[key] = got.get(key, 0) + len(g["items"])
+
+
+
+    if csv_file is not None:
+        expected_data = load_expected(csv_file, mapping)
+    else:
+        expected_data = {}
+
+    expected_groups = expected_data.get(filename, {})
+    failure_reasons = analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop)
+    result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0))
+
+    dbg_rgb = cv2.cvtColor(dbg, cv2.COLOR_BGR2RGB)
+    return dbg_rgb, result_html
+
+def clear_image():
+    return None
+def set_all(value):
+    return value, value, value, value
+def show_hardcriteria_info():
+    gr.Info("Deviation Tolerances that an object must satisfy to be considered for a group.<br><br>" \
+    "<b>Size Tolerance:</b> <br> Unitless threshold representing relative size difference between objects (log-scale).<br><br>" \
+    "<b>Shape Tolerance:</b> <br> Unitless contour similarity distance (lower = more similar).", duration=None)
+def show_softcriteria_info():
+    gr.Info("Controls how objects are compared and assigned when multiple groups are possible.<br><br>" \
+    "<b>Size Influence:</b> <br>favors grouping objects with very similar sizes<br><br>" \
+    "<b>Shape Influence:</b> <br> favors grouping objects with very similar shapes<br><br>" \
+    "<b>QR Proximity Influence:</b> <br> favors assigning objects to the nearest QR code <br><br>" \
+    "<b>Neighborhood Influence:</b> <br> favors assigning objects to the same group as surrounding/touching objects", duration=None)
+def show_segmentation_info():
+    gr.Info("Defines a fraction of the total image area in %, that will be kept after being detected. The aim is to <b>get rid of too small or too big fragments</b> from the object detection<br><br>" \
+    "Example maximum object size: A value of 0.8 means that objects bigger than 80% of the image area are removed." , duration=None)
+def show_filter_info():
+    gr.Info("Applies a final cleanup step after grouping to remove objects that do not fit well into their assigned group." , duration=None)
+css = """
+:root {
+    --bg-main: #0f172a;
+    --bg-panel: #111827;
+    --border: #334155;
+    --border-soft: #1f2937;
+    --text-main: #e5e7eb;
+    --text-muted: #cbd5e1;
+}
+
+/* Gesamte App */
+html, body, .gradio-container {
+    background: var(--bg-main) !important;
+    color: var(--text-main) !important;
+}
+
+/* Standard-Container */
+.gr-block,
+.gr-box,
+.gr-panel,
+.gr-group,
+.gr-form,
+.block {
+    background: var(--bg-panel) !important;
+    border-color: var(--border-soft) !important;
+    color: var(--text-main) !important;
+}
+
+/* Markdown / Überschriften */
+.gr-markdown,
+.gr-markdown p,
+.gr-markdown li,
+.gr-markdown span,
+label {
+    color: var(--text-main) !important;
+}
+
+h1, h2, h3, h4 {
+    color: #f8fafc !important;
+}
+
+/* Beschreibungstexte heller */
+.gr-markdown p,
+.gr-markdown li,
+.info,
+.gradio-container .prose,
+.gradio-container .prose p {
+    color: var(--text-muted) !important;
+}
+
+/* Buttons */
+/* Standard-Buttons neutral */
+button {
+    border-radius: 10px !important;
+    border: 1px solid var(--border) !important;
+    background: #111827 !important;
+    color: var(--text-main) !important;
+}
+
+button:hover {
+    background: #1f2937 !important;
+    border-color: #475569 !important;
+}
+
+/* Nur Run Button orange */
+.run-btn button,
+.run-btn {
+    background: #F39200 !important;
+    border: 1px solid #F39200 !important;
+    color: #020617 !important;
+    font-weight: 600;
+}
+
+.run-btn button:hover,
+.run-btn:hover {
+    background: #ffad33 !important;
+    border-color: #ffad33 !important;
+}
+
+/* Accordion */
+.gr-accordion {
+    background: var(--bg-panel) !important;
+    border: 1px solid var(--border-soft) !important;
+    border-radius: 12px !important;
+}
+
+/* Accordion Header etwas heller */
+.gr-accordion summary,
+.gr-accordion button {
+    background: #1e293b !important;
+    color: #e5e7eb !important;
+    border-left: 3px solid #F39200 !important;
+}
+
+
+
+/* Bild-Komponenten */
+.image-frame,
+.result-frame {
+    border: 1px solid var(--border) !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+    background: #0b1220 !important;
+}
+
+/* Direkt innere Bild-Wrapper auch dunkel */
+.image-frame > div,
+.result-frame > div,
+.image-frame [data-testid="image"],
+.result-frame [data-testid="image"] {
+    background: #0b1220 !important;
+}
+
+/* Upload-Bereich */
+.image-frame label,
+.result-frame label {
+    background: transparent !important;
+    color: var(--text-main) !important;
+}
+
+/* HTML Ergebnisbereich */
+.result-html {
+    background: transparent !important;
+    color: var(--text-main) !important;
+}
+
+/* Mehr Luft */
+.app-shell {
+    max-width: 1600px;
+    margin: 0 auto;
+}
+
+/* Standardtexte im Uploadbereich ausblenden */
+.image-frame [data-testid="image"] button,
+.image-frame [data-testid="image"] label {
+    opacity: 0 !important;
+}
+
+.image-frame [data-testid="image"] span,
+.image-frame .or,
+.image-frame .hint,
+.image-frame .placeholder {
+    color: transparent !important;
+}
+
+.image-frame {
+    position: relative !important;
+}
+
+.image-frame [data-testid="image"] {
+    position: relative !important;
+    min-height: 320px !important;
+}
+
+.image-frame [data-testid="image"] button,
+.image-frame [data-testid="image"] label {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    z-index: 30 !important;
+    cursor: pointer !important;
+}
+
+.image-frame img,
+.result-frame img {
+    display: block !important;
+    max-width: 100% !important;
+    height: auto !important;
+    position: relative !important;
+    z-index: 20 !important;
+}
+
+.image-frame::after {
+    content: "Click or drag image here";
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0b1220 !important;
+    color: #cbd5e1 !important;
+    font-size: 16px;
+    pointer-events: none;
+    z-index: 10;
+    text-align: center;
+    padding: 12px;
+}
+
+.image-frame:has(img[src])::after {
+    display: none !important;
+}
+
+/* Checkbox-Bereich */
+.gr-checkbox {
+    background: transparent !important;
+    color: #e5e7eb !important;
+}
+
+fieldset label {
+    color: #e5e7eb !important;
+}
+
+/* Slider Track + Thumb */
+input[type="range"],
+.param-slider input[type="range"] {
+    accent-color: #F39200 !important;
+}
+
+.intro-text,
+.intro-text p {
+    margin: 0 !important;
+    padding: 0 !important;
+    text-indent: 0 !important;
+    color: #cbd5e1 !important;
+    font-size: 16px !important;
+}
+
+/* Kleine Zahlbox rechts am Slider im App-Hintergrund statt schwarz/weiß */
+.param-slider input[type="number"],
+.param-slider input[type="text"] {
+    background: var(--bg-panel) !important;
+    background-color: var(--bg-panel) !important;
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+    border: 1px solid var(--border) !important;
+    box-shadow: none !important;
+}
+
+/* Gesamter Radio-Block */
+.param-slider {
+    background: var(--bg-panel) !important;
+    color: var(--text-main) !important;
+}
+
+/* Label/Titel oben */
+.param-slider label,
+.param-slider .block-title {
+    color: var(--text-main) !important;
+}
+
+/* Container der Radio-Gruppe */
+.param-slider [role="radiogroup"] {
+    background: var(--bg-panel) !important;
+    gap: 8px !important;
+}
+
+/* Jede einzelne Option */
+.param-slider [role="radiogroup"] label {
+    background: var(--bg-panel) !important;
+    background-color: var(--bg-panel) !important;
+    color: var(--text-main) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 10px !important;
+    padding: 8px 12px !important;
+    box-shadow: none !important;
+}
+
+/* Text innerhalb der Option */
+.param-slider [role="radiogroup"] label span {
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+
+/* Radio-Kreis selbst */
+.param-slider input[type="radio"] {
+    accent-color: var(--text-main) !important;
+}
+
+/* Hover */
+.param-slider [role="radiogroup"] label:hover {
+    border-color: var(--text-main) !important;
+}
+
+/* Ausgewählte Option */
+.param-slider [role="radiogroup"] label:has(input[type="radio"]:checked) {
+    background: var(--bg-panel) !important;
+    border: 1px solid var(--text-main) !important;
+}
+
+.custom-label { 
+    display: inline-block !important; 
+    background: var(--bg-panel) !important; 
+    color: #ffffff !important; 
+    padding: 0px 0px !important; 
+    border-radius: 2px !important; 
+    margin-bottom: 0px !important; 
+}
+
+/* Checkbox-Label */
+.gradio-container .gr-checkbox label,
+.gradio-container .gr-checkbox label span,
+.gradio-container .gr-checkboxgroup label,
+.gradio-container .gr-checkboxgroup label span,
+.gradio-container input[type="checkbox"] + span {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    opacity: 1 !important;
+}
+
+
+.small-info-text {
+    font-size: 8px !important;
+    color: #94a3b8;  /* gleich wie dein info-text */
+    padding-left: 6px;
+    margin-top: -4px;
+    margin-bottom: 4px;
+    line-height: 0.5;
+}
+
+.small-info-text * {
+    font-size: 12px !important;
+}
+
+.param-slider input[type="radio"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--border);
+    border-radius: 50%;
+    background: transparent;
+    position: relative;
+}
+
+/* innerer Punkt */
+.param-slider input[type="radio"]:checked::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    background: var(--text-main);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+}
+
+
+/* kompletter äußerer Block */
+.influence-radio {
+    background: transparent !important;
+    background-color: var(--bg-panel) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 12px !important;
+    color: var(--text-main) !important;
+    box-shadow: none !important;
+}
+
+/* alles innerhalb erstmal dunkel erzwingen */
+.influence-radio,
+.influence-radio * {
+    color: var(--text-main) !important;
+}
+
+/* Titelbereich */
+.influence-radio > .block,
+.influence-radio .block,
+.influence-radio .label-wrap,
+.influence-radio .block-title,
+.influence-radio label,
+.influence-radio legend,
+.influence-radio span {
+    background: transparent !important;
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+
+/* Container der Optionen */
+.influence-radio [role="radiogroup"] {
+    background: transparent !important;
+    gap: 8px !important;
+    padding: 0 !important;
+}
+
+/* einzelne Optionen */
+.influence-radio [role="radiogroup"] label {
+    background: var(--bg-panel) !important;
+    background-color: var(--bg-panel) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 10px !important;
+    color: var(--text-main) !important;
+    box-shadow: none !important;
+    padding: 8px 12px !important;
+}
+
+/* Text in den Optionen */
+.influence-radio [role="radiogroup"] label span {
+    background: transparent !important;
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+
+/* Radio-Kreis */
+.influence-radio input[type="radio"] {
+    accent-color: var(--text-main) !important;
+    background: transparent !important;
+}
+
+/* ausgewählte Option */
+.influence-radio [role="radiogroup"] label:has(input[type="radio"]:checked) {
+    border-color: var(--text-main) !important;
+    box-shadow: inset 0 0 0 1px var(--text-main) !important;
+}
+
+.influence-radio input[type="radio"] {
+    accent-color: var(--text-main) !important;
+}
+
+.influence-radio > div,
+.influence-radio .block,
+.influence-radio .wrap,
+.influence-radio [role="radiogroup"] {
+    background: var(--bg-panel) !important;
+}
+.influence-radio,
+.influence-radio > div,
+.influence-radio fieldset {
+    background: var(--bg-panel) !important;
+    border-radius: 12px !important;
+    overflow: hidden !important;
+}
+
+.gradio-container [class*="toast"] {
+    color: black !important;
+}
+.gradio-container [class*="toast"] button {
+    background: white !important;
+    color: black !important;
+    border-radius: 4px;
+}
+
+.csv-frame {
+    background: #0b1220 !important;
+    background-color: #0b1220 !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+    position: relative !important;
+}
+
+/* Alles innen transparent → dunkler Outer-Container scheint durch */
+.csv-frame *,
+.csv-frame *::before {
+    background: transparent !important;
+    background-color: transparent !important;
+}
+
+/* Default-Texte/Buttons im leeren Zustand unsichtbar machen */
+.csv-frame:not(:has(a[download])) [data-testid="file"],
+.csv-frame:not(:has(a[download])) [data-testid="file"] *,
+.csv-frame:not(:has(a[download])) .wrap,
+.csv-frame:not(:has(a[download])) .wrap * {
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+}
+
+/* SVG-Icons ans dunkle Theme anpassen */
+.csv-frame svg {
+    display: none !important;
+}
+
+
+/* Label "Upload CSV" oben sichtbar im richtigen Ton */
+.csv-frame label,
+.csv-frame .label,
+.csv-frame [class*="label"] {
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+
+/* Eigener Platzhaltertext */
+.csv-frame::after {
+    content: "Click or drag CSV here";
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #cbd5e1 !important;
+    font-size: 16px;
+    pointer-events: none;
+    z-index: 10;
+    text-align: center;
+    padding: 12px;
+}
+
+/* Sobald Datei geladen: Inhalt sichtbar, Platzhalter weg */
+.csv-frame:has(a[download]) [data-testid="file"],
+.csv-frame:has(a[download]) [data-testid="file"] *,
+.csv-frame:has(a[download]) .wrap,
+.csv-frame:has(a[download]) .wrap * {
+    color: var(--text-main) !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+.csv-frame a,
+.csv-frame a *,
+.csv-frame a:link,
+.csv-frame a:visited,
+.csv-frame a:hover,
+.csv-frame a:active,
+.csv-frame a[download],
+.csv-frame a[download] * {
+    color: #f8fafc !important;
+    -webkit-text-fill-color: #f8fafc !important;
+    font-weight: 500 !important;
+    text-decoration: none !important;
+}
+
+
+
+.csv-frame:has(a[download])::after {
+    display: none !important;
+}
+
+"""
+
+
+theme = gr.themes.Soft(
+    primary_hue="gray",
+    secondary_hue="gray",
+    neutral_hue="slate",
+)
+
+with gr.Blocks() as demo:
+
+    with gr.Column(elem_classes=["app-shell"]):
+        gr.Markdown("# Inventory Detection Tool")
+        gr.Markdown(
+            "Upload an image and adjust parameters to control object grouping and filtering.",
+            elem_classes=["intro-text"]
+        )
+        gr.Markdown(" ") 
+        gr.Markdown(" ") 
+        gr.Markdown(" ") 
+        gr.Markdown(" ") 
+
+        with gr.Row(equal_height=False):
+            # ===== LEFT =====
+            with gr.Column(scale=3, min_width=500):
+                gr.Markdown("## Input")
+                gr.Markdown("#### Prompts")
+                prompt_text = gr.Textbox(
+                        value="foreground object",
+                        label="Prompt",
+                        show_label=False,
+                        info="Describe the target objects for segmentation.",
+                        elem_classes=["custom-label"]  
+                    )
+                gr.Markdown(" ") 
+                gr.Markdown(" ") 
+                gr.Markdown("#### Image")
+                input_image = gr.Image(
+                    type="filepath",
+                    label="Upload Image",
+                    sources=["upload"],
+                    elem_classes=["image-frame"],
+                )
+                with gr.Accordion("Validation Data (CSV)", open=False):
+                    csv_file = gr.File(
+                        label="Upload CSV",
+                        file_types=[".csv"],
+                        elem_classes=["csv-frame"],
+                    )
+                    gr.Markdown("#### CSV Column Mapping")
+                    gr.Markdown("Name of Filename Column", elem_classes=["custom-label"])
+                    col_file = gr.Dropdown(
+                        choices=[],
+                        show_label=False,
+                        elem_classes=["param-slider"],
+                    )
+
+                    gr.Markdown("Name of Anchor Column", elem_classes=["custom-label"])
+                    col_anchor = gr.Dropdown(
+                        choices=[],
+                        show_label=False,
+                        elem_classes=["param-slider"],
+                    )
+
+                    gr.Markdown("Name of Expected-Count Column", elem_classes=["custom-label"])
+                    col_count = gr.Dropdown(
+                        choices=[],
+                        show_label=False,
+                        elem_classes=["param-slider"],
+                    )
+
+                    gr.Markdown("Name of Object-Name-Column", elem_classes=["custom-label"])
+                    col_name = gr.Dropdown(
+                        choices=[],
+                        show_label=False,
+                        elem_classes=["param-slider"],
+                    )
+
+                run_btn = gr.Button("Run", elem_classes=["run-btn"])
+                gr.Markdown(" ") 
+                gr.Markdown(" ") 
+                clear_btn = gr.Button("✕ Clear Image")
+                gr.Markdown(" ") 
+                gr.Markdown(" ") 
+                gr.Markdown("#### Adjust Parameters")
+                with gr.Accordion("Anchor Types", open=False):
+                    use_qr_anchor = gr.Checkbox(
+                        label="QR Codes",
+                        value=True
+                    )
+
+                    use_barcode_anchor = gr.Checkbox(
+                        label="Barcodes",
+                        value=False
+                    )
+                with gr.Accordion("Segmentation", open=False):
+                    with gr.Row(equal_height=True):
+                        gr.Markdown("#### Object Criteria:")
+                        segmentation_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
+                    min_object_size = gr.Slider(
+                        0, 5, value=0.1,
+                        step=0.1,
+                        show_label=False,
+                        info="Minimum Object Size",
+                        elem_classes=["param-slider"]
+                    )
+                    gr.Markdown("")
+                    max_object_size = gr.Slider(
+                        0, 100, value=40,
+                        step=1,
+                        show_label=False,
+                        info="Maximum Object Size",
+                        elem_classes=["param-slider"]
+                    )
+                    gr.HTML("<div style='height:12px;'></div>")
+                    
+                with gr.Accordion("Grouping", open=False):
+                    with gr.Row(equal_height=True):
+                        gr.Markdown("#### Hard Criteria")
+                        hardcriteria_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
+                    size_tolerance = gr.Slider(
+                        0, 1, value=0.2,
+                        show_label=False,
+                        info="Size Tolerance",
+                        elem_classes=["param-slider"]
+                    )
+                    gr.Markdown("")
+                    shape_tolerance = gr.Slider(
+                        0, 2, value=0.5,
+                        show_label=False,
+                        info="Shape Tolerance",
+                        elem_classes=["param-slider"]
+                    )
+                    gr.HTML("<div style='height:18px;'></div>")
+
+
+
+                    with gr.Row(equal_height=True):
+                        gr.Markdown("#### Soft Criteria")
+                        softcriteria_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
+                    choices = [
+                        ("No Influence", 0),
+                        ("Low Influence", 1),
+                        ("Medium Influence", 2),
+                        ("High Influence", 3),
+                    ]
+
+                    with gr.Row():
+                        size_influence = gr.Radio(
+                            choices=choices,
+                            value=1,
+                            label="Size Influence",
+                            elem_classes=["param-slider", "influence-radio"]
+                        )
+
+                        shape_influence = gr.Radio(
+                            choices=choices,
+                            value=1,
+                            label="Shape Influence",
+                            elem_classes=["param-slider", "influence-radio"]
+                        )
+
+                        qr_proximity_influence = gr.Radio(
+                            choices=choices,
+                            value=0,
+                            label="QR Proximity Influence",
+                            elem_classes=["param-slider", "influence-radio"]
+                        )
+
+                        neighbor_influence = gr.Radio(
+                            choices=choices,
+                            value=1,
+                            label="Neighborhood Influence",
+                            elem_classes=["param-slider", "influence-radio"]
+                        )
+
+
+                    with gr.Row():
+                        btn_none = gr.Button("All same Influence")
+
+                    btn_none.click(lambda: set_all(1), outputs=[size_influence, shape_influence, qr_proximity_influence, neighbor_influence])
+
+                with gr.Accordion("Filtering", open=False):
+                    with gr.Row(equal_height=True):
+                        gr.Markdown("Outlier Removal Criteria")
+                        filter_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
+
+                    remove_outliers = gr.Checkbox(
+                        label="Outlier Removal",
+                        value=True
+                    )
+
+                    remove_unusual_size = gr.Checkbox(
+                        label="Remove Unusual Sizes",
+                        value=True
+                    )
+
+                    remove_unusual_shape = gr.Checkbox(
+                        label="Remove Unusual Shapes",
+                        value=True
+                    )
+
+                    remove_unusual_texture = gr.Checkbox(
+                        label="Remove Unusual Textures",
+                        value=True
+                    )
+
+                    remove_unusual_color = gr.Checkbox(
+                        label="Remove Unusual Colors",
+                        value=False
+                    )
+
+                    remove_reflections = gr.Checkbox(
+                        label="Remove Objects with Strong Reflection Deviations",
+                        value=True
+                    )   
+            with gr.Column(scale=1, min_width=50):
+                gr.Markdown("")
+
+            # ===== RIGHT =====
+            with gr.Column(scale=6, min_width=600):
+                gr.Markdown("## Results")
+
+                output_image = gr.Image(
+                label="Processed Image",
+                interactive=False,
+                format="png",
+                elem_classes=["result-frame"],
+                )
+
+                gr.Markdown("#### Inventory Summary")
+                output_html = gr.HTML(
+                    value="<div style='color:#94a3b8;'>No feedback yet.</div>",
+                    elem_classes=["result-html"],
+                )
+    hardcriteria_info_btn.click(
+        fn=show_hardcriteria_info,
+        inputs=[],
+        outputs=[]
+    )
+    softcriteria_info_btn.click(
+        fn=show_softcriteria_info,
+        inputs=[],
+        outputs=[]
+    )
+    segmentation_info_btn.click(
+        fn=show_segmentation_info,
+        inputs=[],
+        outputs=[]
+    )
+    filter_info_btn.click(
+        fn=show_filter_info,
+        inputs=[],
+        outputs=[]
+    )
+    #gr.Info("")
+    csv_file.change(
+        fn=update_column_dropdowns,
+        inputs=[csv_file, col_file, col_anchor, col_count, col_name],
+        outputs=[col_file, col_anchor, col_count, col_name],
+    )
+
+
+    run_btn.click(
+        fn=run_pipeline,
+        inputs=[
+            input_image,
+            min_object_size,
+            max_object_size,
+            prompt_text,
+            size_tolerance,
+            shape_tolerance,
+            size_influence,
+            shape_influence,
+            qr_proximity_influence,
+            neighbor_influence,
+            remove_outliers,
+            remove_unusual_size,
+            remove_unusual_shape,
+            remove_unusual_texture,
+            remove_unusual_color,
+            remove_reflections,
+            csv_file,
+            col_file,
+            col_anchor,
+            col_count,
+            col_name,
+            use_qr_anchor,
+            use_barcode_anchor,
+        ],
+        outputs=[output_image, output_html],
+    )
+
+
+    clear_btn.click(
+        fn=clear_image,
+        outputs=input_image
+    )
+
+
+if __name__ == "__main__":
+    demo.launch(css=css, theme=theme)
