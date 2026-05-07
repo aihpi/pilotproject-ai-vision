@@ -3,10 +3,16 @@ import cv2
 import sys
 from pathlib import Path
 import csv
+import base64
+import textwrap
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_SRC = PROJECT_ROOT / "02_backend" / "src"
 sys.path.insert(0, str(BACKEND_SRC))
+LOGO_PATH = PROJECT_ROOT / "00_aisc" / "img" / "logo_aisc_bmftr.jpg"
+with open(LOGO_PATH, "rb") as f:
+    LOGO_BASE64 = base64.b64encode(f.read()).decode()
+
 
 from pipeline import process_image, load_image
 from config import GroupingConfig, BarcodeConfig, QrConfig
@@ -943,10 +949,29 @@ input[type="range"],
     -webkit-text-fill-color: transparent !important;
 }
 
-/* SVG-Icons ans dunkle Theme anpassen */
-.csv-frame svg {
+/* SVG-Icons (Upload-Icon) NUR im leeren Zustand verstecken */
+.csv-frame:not(:has(a[download])) svg {
     display: none !important;
 }
+
+/* Im geladenen Zustand: X-Icon sichtbar und weiß */
+.csv-frame:has(a[download]) svg,
+.csv-frame:has(a[download]) svg * {
+    display: inline-block !important;
+    fill: #f8fafc !important;
+    stroke: #f8fafc !important;
+    color: #f8fafc !important;
+    opacity: 1 !important;
+}
+
+/* Lösch-Button (Wrapper um das X) sichtbar */
+.csv-frame:has(a[download]) button {
+    color: #f8fafc !important;
+    -webkit-text-fill-color: #f8fafc !important;
+    opacity: 1 !important;
+    cursor: pointer !important;
+}
+
 
 
 /* Label "Upload CSV" oben sichtbar im richtigen Ton */
@@ -958,7 +983,7 @@ input[type="range"],
 }
 
 /* Eigener Platzhaltertext */
-.csv-frame::after {
+.csv-frame:not(:has(a[download]))::after {
     content: "Click or drag CSV here";
     position: absolute;
     inset: 0;
@@ -1001,6 +1026,58 @@ input[type="range"],
     display: none !important;
 }
 
+/* Hellere Schrift im "How to use this tool" Accordion */
+.howto-text p,
+.howto-text li,
+.howto-text ul li,
+.howto-text ol li,
+.howto-text strong,
+.howto-text em {
+    color: #f1f5f9 !important;
+    -webkit-text-fill-color: #f1f5f9 !important;
+}
+/* Logo-Leiste ganz oben */
+.logo-bar {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    margin: 0 0 16px 0;
+    padding: 12px 0;
+}
+
+.logo-bar img {
+    max-height: 100px;
+    width: auto;
+    display: block;
+    position: sticky;
+    top: 0;
+    background: var(--bg-main);
+    z-index: 100;
+
+}
+/* Pauschal hellweiße Schrift im geladenen Zustand (höhere Spezifität) */
+.csv-frame:has(a[download]),
+.csv-frame:has(a[download]) *,
+.csv-frame:has(a[download]) span,
+.csv-frame:has(a[download]) div,
+.csv-frame:has(a[download]) p,
+.csv-frame:has(a[download]) a {
+    color: #f8fafc !important;
+    -webkit-text-fill-color: #f8fafc !important;
+}
+
+/* Eingebauten Drag-Hint / Upload-Button von Gradio im geladenen Zustand verbergen */
+.csv-frame:has(a[download]) .upload-button,
+.csv-frame:has(a[download]) [class*="upload-button"],
+.csv-frame:has(a[download]) [class*="dropzone"],
+.csv-frame:has(a[download]) [class*="drop-zone"],
+.csv-frame:has(a[download]) .or,
+.csv-frame:has(a[download]) [class*="hint"] {
+    display: none !important;
+}
+
+
 """
 
 
@@ -1013,11 +1090,111 @@ theme = gr.themes.Soft(
 with gr.Blocks() as demo:
 
     with gr.Column(elem_classes=["app-shell"]):
+        gr.HTML(f"""
+            <div class="logo-bar">
+                <img src="data:image/jpeg;base64,{LOGO_BASE64}" alt="AISC BMFTR Logo" />
+            </div>
+        """)
+
         gr.Markdown("# Inventory Detection Tool")
         gr.Markdown(
             "Upload an image and adjust parameters to control object grouping and filtering.",
             elem_classes=["intro-text"]
         )
+        with gr.Accordion("How to use this tool", open=False):
+            gr.Markdown(
+                elem_classes=["howto-text"],
+                value=textwrap.dedent("""
+                    ### Quick Start
+
+                    1. Upload an image of the items you want to count (under **Image**).
+                    2. Describe what should be segmented in the **Prompt** field
+                       (e.g. *"screws"*, *"boxes"*, *"machine parts"*) — this tells
+                       the model which objects to look for.
+                       > ⚠️ *Wording matters:* singular vs. plural (e.g. **"screw"**
+                       > vs. **"screws"**) or slight rephrasings can lead to noticeably
+                       > different segmentation results. If a run looks off, try
+                       > varying the prompt.
+                    3. *(Optional)* Upload a CSV with expected counts and map its
+                       columns under **Validation Data (CSV)**.
+                    4. Click **Run**. The processed image and an inventory summary
+                       appear on the right.
+
+                    ### What the sections do
+                    - **Prompt** — describe the objects you want to detect
+                      (e.g. *"screws"*, *"boxes"*).
+                    - **Validation Data (CSV)** — provides expected counts so each
+                      detected group is rated OK / FAILED.
+                    - **Anchor Types** — choose whether QR codes, barcodes, or both
+                      identify groups.
+                    - **Segmentation** — min/max object size (in % of image area) to
+                      ignore fragments and oversized regions.
+                    - **Grouping** — controls how detected objects are grouped:
+                        - *Hard Criteria:* strict size/shape thresholds an object
+                          must meet.
+                        - *Soft Criteria:* weighting that decides which group an
+                          ambiguous object belongs to.
+                    - **Filtering** — final cleanup removing objects that don't fit
+                      their group (size, shape, texture, color, reflections).
+
+                    ### Reading the results
+                    - **Reliability Score** — overall confidence of the run
+                      (green / yellow / red).
+                    - **Inventory OK / FAILED** — per-material comparison against
+                      your CSV.
+                    - **Possible Failure Reasons** — shown only when something
+                      didn't match the expectation.
+
+                    > **Tip:** hover over the ℹ️ buttons inside each accordion for
+                    > parameter details.
+
+                    ### Detection variants
+
+                    The tool behaves differently depending on how many anchors
+                    (QR codes / barcodes) are detected and whether you provide
+                    validation data:
+
+                    **No anchor detected**
+                    All segmented objects are treated as one combined group. The
+                    result shows a single total count.
+                    - *Without CSV:* you only see how many objects were detected.
+                    - *With CSV:* the total detected count is compared against the
+                      **sum** of all expected counts in your CSV — useful when you
+                      don't care which item is which, only that the overall count
+                      matches.
+
+                    **One anchor detected**
+                    All segmented objects are assigned to this single anchor's group.
+                    Useful when the image contains only one type of item with one
+                    identifying code.
+                    - *Without CSV:* you see one card "Materialnummer: &lt;code&gt;" 
+                        with the detected count.
+
+                    - *With CSV:* the count is compared against the expected count
+                      for exactly that material number.
+
+                    **Multiple anchors detected**
+                    Each object is assigned to the closest / most-similar anchor
+                    based on the grouping parameters (proximity, size, shape,
+                    neighborhood). One result card per anchor.
+                    - The *Soft Criteria* under **Grouping** decide how borderline
+                      objects are split between groups — increase *QR Proximity
+                      Influence* if objects should always go to the nearest code,
+                      increase *Neighborhood Influence* if touching objects should
+                      stay together, etc.
+                    - *With CSV:* each detected material number is compared against
+                      its own expected count. Material numbers that appear in the
+                      CSV but were not detected (or vice versa) are flagged in the
+                      failure reasons.
+
+                    > **Tip:** if you expect anchors but none are detected, the tool
+                    > falls back to the "no anchor" variant. Check **Anchor Types**
+                    > to make sure QR / Barcode detection is enabled, and verify the
+                    > codes are readable in the input image.
+                """).strip(),
+            )
+
+
         gr.Markdown(" ") 
         gr.Markdown(" ") 
         gr.Markdown(" ") 
@@ -1101,7 +1278,7 @@ with gr.Blocks() as demo:
                         gr.Markdown("#### Object Criteria:")
                         segmentation_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
                     min_object_size = gr.Slider(
-                        0, 5, value=0.1,
+                        0, 5, value=0.2,#1
                         step=0.1,
                         show_label=False,
                         info="Minimum Object Size",
@@ -1151,28 +1328,28 @@ with gr.Blocks() as demo:
                     with gr.Row():
                         size_influence = gr.Radio(
                             choices=choices,
-                            value=1,
+                            value=2,
                             label="Size Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         shape_influence = gr.Radio(
                             choices=choices,
-                            value=1,
+                            value=2,
                             label="Shape Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         qr_proximity_influence = gr.Radio(
                             choices=choices,
-                            value=0,
+                            value=2,
                             label="QR Proximity Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         neighbor_influence = gr.Radio(
                             choices=choices,
-                            value=1,
+                            value=3,
                             label="Neighborhood Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
@@ -1190,22 +1367,22 @@ with gr.Blocks() as demo:
 
                     remove_outliers = gr.Checkbox(
                         label="Outlier Removal",
-                        value=True
+                        value=False
                     )
 
                     remove_unusual_size = gr.Checkbox(
                         label="Remove Unusual Sizes",
-                        value=True
+                        value=False
                     )
 
                     remove_unusual_shape = gr.Checkbox(
                         label="Remove Unusual Shapes",
-                        value=True
+                        value=False
                     )
 
                     remove_unusual_texture = gr.Checkbox(
                         label="Remove Unusual Textures",
-                        value=True
+                        value=False
                     )
 
                     remove_unusual_color = gr.Checkbox(
@@ -1215,7 +1392,7 @@ with gr.Blocks() as demo:
 
                     remove_reflections = gr.Checkbox(
                         label="Remove Objects with Strong Reflection Deviations",
-                        value=True
+                        value=False
                     )   
             with gr.Column(scale=1, min_width=50):
                 gr.Markdown("")
