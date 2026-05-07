@@ -1,70 +1,106 @@
 <div style="background-color: #ffffff; color: #000000; padding: 10px;">
-<img src="00_aisc\img\logo_aisc_bmftr.jpg">
-<h1> Your title.
+<img src="00_aisc/img/logo_aisc_bmftr.jpg">
+<h1>Inventory Detection Tool</h1>
 </div>
 
-Your Project Description with a nice image
+A computer-vision tool for automated inventory detection in images. The pipeline locates QR-codes and barcodes as anchors, segments individual objects, groups them by configurable visual properties, and matches results against a reference CSV.
 
 ## Features
 
-- **Key Feature 1**: A description of the Key features
-- **Key Feature 2**: A description of the Key features
+- **QR-Code Detection** — Standard decoder plus WeChat-QR with super-resolution for low-resolution codes
+- **Barcode Detection** — Recognition of common 1D and 2D barcodes
+- **Object Segmentation** — Automatic isolation of individual inventory items
+- **Adaptive Grouping** — Configurable by size, shape, texture, color, and proximity to the QR anchor
+- **CSV Data Enrichment** — Matches detected objects against a reference CSV with freely selectable columns
+- **Gradio Web UI** — Interactive interface for upload, parameter tuning, and result visualization
 
 ## Setup and Installation
 
 ### Prerequisites
 
-- Docker and Docker Compose
-- NVIDIA GPU with CUDA support (optional, but recommended for faster performance)
+- Python 3.10 or newer
+- [Conda](https://docs.conda.io/) **or** Python's built-in `venv` module
 
-### Quick Start
+### Installation
 
-1. Clone the repository:
+1. **Clone the repository:**
    ```bash
-   git clone ...
-   cd ...
+   git clone <repo-url>
+   cd pilotproject-ai-vision
    ```
 
-2. Run the setup or install dependencies:
+2. **Create an environment:**
    ```bash
-   chmod +x setup.sh
-   ./setup.sh
+   # Option A — Conda
+   conda create -n inventory python=3.10
+   conda activate inventory
+
+   # Option B — venv
+   python3 -m venv .venv
+   source .venv/bin/activate     # macOS/Linux
+   .venv\Scripts\activate        # Windows
    ```
 
-3. Access the application:
-   - Frontend: ...
-   - Backend API: ...
+3. **Install dependencies:**
+   ```bash
+   pip install -r 02_backend/requirements.txt
+   ```
+
+4. **Start the app:**
+   ```bash
+   python 01_frontend/app.py
+   ```
+   The terminal will print a local URL (typically `http://127.0.0.1:7860`). Open it in your browser.
+
+## Project Structure
+
+```
+pilotproject-ai-vision/
+├── 00_aisc/         # Branding assets (AISC and BMFTR logos)
+├── 01_frontend/     # Gradio frontend (app.py)
+├── 02_backend/      # Computer-vision pipeline
+│   ├── src/         #   Detection, segmentation, grouping, visualization
+│   └── test_data/   #   Sample images and reference CSV
+├── 03_tests/        # pytest test suite
+├── 04_models/       # Pretrained model weights (e.g., WeChat-QR)
+└── README.md
+```
 
 ## User Guide
 
 ### Using the Tool
-1. A brief description of using the tool.
-2. Be clear and simple.
+
+1. Upload one or more inventory images
+2. Optional: upload a reference CSV and select the relevant columns (file, anchor, count, name)
+3. Adjust the grouping parameters (size, shape, texture tolerance, QR proximity, etc.)
+4. Run the pipeline — the output consists of annotated images and matched CSV rows
 
 ### Recommendations
-Any additional hints for using the tool.
 
+- QR-codes and barcodes should be clearly visible and sharply imaged
+- Even lighting noticeably improves segmentation quality
+- Start with the default parameters and only adjust them when needed
 
-## Limitations
+## Tests
 
-- **Limitation 1**: List of Limitations
-- **Limitation 2**: List of Limitations
-
-
-## References
-
-- [Reference 1](https://hpi.de/kisz)
-- [Reference 2](https://hpi.de/kisz)
-
-## Author
-- [Your Name](https://hpi.de/kisz)
+Run the test suite with:
+```bash
+pytest 03_tests/
+```
+The sample data under `02_backend/test_data/` is used automatically.
 
 ## License
 
+Licensed under the Apache License 2.0 — see [LICENSE](LICENSE).
+
+## Author
+
+- [AI Service Centre Berlin Brandenburg](https://hpi.de/kisz)
 
 ---
 
 ## Acknowledgements
-<img src="00_aisc/img/logo_bmftr_de.png" alt="drawing" style="width:170px;"/>
+
+<img src="00_aisc/img/logo_bmftr_de.png" alt="BMFTR logo" style="width:170px;"/>
 
 The [AI Service Centre Berlin Brandenburg](http://hpi.de/kisz) is funded by the [Federal Ministry of Research, Technology and Space](https://www.bmbf.de/) under the funding code 01IS22092.
