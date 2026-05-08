@@ -43,7 +43,8 @@ def sam3_masks(
 
     kept, kept_sc, dropped = [], [], []
     for t in prompts:
-        out = m(**p(images=pil, text=t, return_tensors="pt"))
+        inputs = p(images=pil, text=t, return_tensors="pt").to(device)
+        out = m(**inputs)
         r = p.post_process_instance_segmentation(
             out,
             threshold=score_th,

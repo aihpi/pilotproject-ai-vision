@@ -48,6 +48,23 @@ def _merge_groups_by_qr_text(groups):
     return list(merged.values())
 
 
+def _group_trust(items, masks_u8):
+    if not items:
+        return 1.0
+
+    idxk = [o["id"] for o in items]
+    touches = [touch_strength_to_group(o["id"], idxk, masks_u8) for o in items]
+    avg_touch = float(np.mean(touches)) if touches else 0.0
+
+    if len(items) >= 2:
+        sizes = np.array([o["size_feat"] for o in items])
+        size_dev = float(np.max(np.std(sizes, axis=0)))
+    else:
+        size_dev = 0.0
+
+    return float(np.clip(1.0 - (0.5 * avg_touch + 0.5 * size_dev), 0.0, 1.0))
+
+
 def process_image(
     bgr,
     rgb,
@@ -104,37 +121,19 @@ def process_image(
     groups = result["groups"]
     rejected = result["rejected"]
 
-    # --- TOUCH ---
-    touch_scores = []
-    for g in groups:
-        idxk = [o["id"] for o in g["items"]]
-        for o in g["items"]:
-            touch_scores.append(touch_strength_to_group(o["id"], idxk, masks_u8))
-
-    avg_touch = float(np.mean(touch_scores)) if touch_scores else 0.0
-
-
-
-    # --- SIZE VARIATION ---
-    size_devs = []
-    for g in groups:
-        items = g["items"]
-        if len(items) < 2:
-            continue
-
-        sizes = np.array([o["size_feat"] for o in items])
-        size_var = np.max(np.std(sizes, axis=0))
-        size_devs.append(size_var)
-
-    avg_size_dev = max(size_devs) if size_devs else 0.0
-
-
-    # --- COMBINED TRUST ---
-    trust_score = 1.0 - (0.5 * avg_touch + 0.5 * avg_size_dev)
-    trust_score = float(np.clip(trust_score, 0.0, 1.0))
-    # wenn es mehrere gruppen mit dem gleichen code gibt -> merge
+    # merge first so trust reflects the final grouping
     if qrs != []:
         groups = _merge_groups_by_qr_text(groups)
+
+    # per-group trust attached to each group dict
+    for g in groups:
+        g["trust_score"] = _group_trust(g["items"], masks_u8)
+
+    # overall trust = mean of per-group trusts
+    if groups:
+        trust_score = float(np.mean([g["trust_score"] for g in groups]))
+    else:
+        trust_score = 1.0
 
     dbg = draw_debug(bgr, groups, rejected=rejected)
     return dbg, groups, rejected, len(qrs), len(kept), len(dropped), trust_score

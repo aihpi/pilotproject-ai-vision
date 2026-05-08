@@ -16,6 +16,25 @@ with open(LOGO_PATH, "rb") as f:
 
 from pipeline import process_image, load_image
 from config import GroupingConfig, BarcodeConfig, QrConfig
+import config_default as preset
+
+
+UI_DEFAULTS = {
+    "min_object_size":         preset.min_area_frac * 100,
+    "max_object_size":         preset.max_area_frac * 100,
+    "size_tolerance":          preset.config.axis_gate,
+    "shape_tolerance":         preset.config.matchshape_gate,
+    "size_influence":          int(round(preset.config.gamma)),
+    "shape_influence":         int(round(preset.config.beta)),
+    "qr_proximity_influence":  int(round(preset.config.alpha)),
+    "neighbor_influence":      int(round(preset.config.neighbor_weight)),
+    "remove_outliers":         preset.config.enable_final_reject,
+    "remove_unusual_size":     preset.config.enable_size_gate,
+    "remove_unusual_shape":    preset.config.enable_matchshape_gate,
+    "remove_unusual_texture":  preset.config.use_texture_reject,
+    "remove_unusual_color":    preset.config.color_weight > 0.0,
+    "remove_reflections":      preset.config.use_highlight_reject,
+}
 
 
 def get_csv_columns(file_obj):
@@ -110,7 +129,9 @@ def analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop):
     return reasons
 
 
-def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True):
+def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True, group_trust=None):
+    group_trust = group_trust or {}
+
     # Trust color logic
     if trust_score > 0.75:
         trust_text = "High Reliability"
@@ -124,7 +145,18 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
         trust_text = "Low Reliability"
         trust_color = "#6d1414"   # red
         trust_bg = "#E06868"
-    
+
+    def _trust_line(score):
+        if score is None:
+            return ""
+        if score > 0.75:
+            c, lbl = "#16a34a", "High"
+        elif score > 0.5:
+            c, lbl = "#ca8a04", "Moderate"
+        else:
+            c, lbl = "#6d1414", "Low"
+        return f"<div style='margin-top:6px;'>Reliability: <b>{score:.2f}</b> — <span style='color:{c}; font-weight:700;'>{lbl}</span></div>"
+
     cards = []
     overall_ok = True
 
@@ -165,6 +197,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                 </div>
                 <div>Expected Count: <b>{total_expected}</b></div>
                 <div>Actual Count: <b>{total_detected}</b></div>
+                {_trust_line(group_trust.get("[Objektnummer]"))}
                 {diff_text}
                 <div style="margin-top: 10px; font-weight: 700; color: {border};">
                     {status}
@@ -186,6 +219,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     No QR code detected
                 </div>
                 <div>Detected Count: <b>{total_detected}</b></div>
+                {_trust_line(group_trust.get("[Objektnummer]"))}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -210,6 +244,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     Materialnummer: {qr}
                 </div>
                 <div>Detected Count: <b>{ist}</b></div>
+                {_trust_line(group_trust.get(qr))}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -255,6 +290,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
             </div>
             <div>Expected Count: <b>{soll}</b></div>
             <div>Actual Count: <b>{ist}</b></div>
+            {_trust_line(group_trust.get(qr))}
             {diff_text}
             <div style="margin-top: 10px; font-weight: 700; color: {border};">
                 {status}
@@ -449,17 +485,17 @@ def run_pipeline(
 
 
     got = {}
-    for i, g in enumerate(groups):
+    trust_sum = {}
+    trust_count = {}
+    for g in groups:
         qr = g.get("qr")
-
-        if qr and qr.get("text"):
-            key = qr["text"]
-        else:
-            key = f"[Objektnummer]"
-
+        key = qr["text"] if (qr and qr.get("text")) else "[Objektnummer]"
         got[key] = got.get(key, 0) + len(g["items"])
+        score = float(g.get("trust_score", 0.0))
+        trust_sum[key] = trust_sum.get(key, 0.0) + score
+        trust_count[key] = trust_count.get(key, 0) + 1
 
-
+    group_trust = {k: trust_sum[k] / trust_count[k] for k in trust_sum}
 
     if csv_file is not None:
         expected_data = load_expected(csv_file, mapping)
@@ -468,7 +504,7 @@ def run_pipeline(
 
     expected_groups = expected_data.get(filename, {})
     failure_reasons = analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop)
-    result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0))
+    result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0), group_trust=group_trust)
 
     dbg_rgb = cv2.cvtColor(dbg, cv2.COLOR_BGR2RGB)
     return dbg_rgb, result_html
@@ -1278,7 +1314,7 @@ with gr.Blocks() as demo:
                         gr.Markdown("#### Object Criteria:")
                         segmentation_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
                     min_object_size = gr.Slider(
-                        0, 5, value=0.2,#1
+                        0, 5, value=UI_DEFAULTS["min_object_size"],
                         step=0.1,
                         show_label=False,
                         info="Minimum Object Size",
@@ -1286,7 +1322,7 @@ with gr.Blocks() as demo:
                     )
                     gr.Markdown("")
                     max_object_size = gr.Slider(
-                        0, 100, value=40,
+                        0, 100, value=UI_DEFAULTS["max_object_size"],
                         step=1,
                         show_label=False,
                         info="Maximum Object Size",
@@ -1299,14 +1335,14 @@ with gr.Blocks() as demo:
                         gr.Markdown("#### Hard Criteria")
                         hardcriteria_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
                     size_tolerance = gr.Slider(
-                        0, 1, value=0.2,
+                        0, 1, value=UI_DEFAULTS["size_tolerance"],
                         show_label=False,
                         info="Size Tolerance",
                         elem_classes=["param-slider"]
                     )
                     gr.Markdown("")
                     shape_tolerance = gr.Slider(
-                        0, 2, value=0.5,
+                        0, 2, value=UI_DEFAULTS["shape_tolerance"],
                         show_label=False,
                         info="Shape Tolerance",
                         elem_classes=["param-slider"]
@@ -1328,28 +1364,28 @@ with gr.Blocks() as demo:
                     with gr.Row():
                         size_influence = gr.Radio(
                             choices=choices,
-                            value=2,
+                            value=UI_DEFAULTS["size_influence"],
                             label="Size Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         shape_influence = gr.Radio(
                             choices=choices,
-                            value=2,
+                            value=UI_DEFAULTS["shape_influence"],
                             label="Shape Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         qr_proximity_influence = gr.Radio(
                             choices=choices,
-                            value=2,
+                            value=UI_DEFAULTS["qr_proximity_influence"],
                             label="QR Proximity Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         neighbor_influence = gr.Radio(
                             choices=choices,
-                            value=3,
+                            value=UI_DEFAULTS["neighbor_influence"],
                             label="Neighborhood Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
@@ -1367,32 +1403,32 @@ with gr.Blocks() as demo:
 
                     remove_outliers = gr.Checkbox(
                         label="Outlier Removal",
-                        value=False
+                        value=UI_DEFAULTS["remove_outliers"]
                     )
 
                     remove_unusual_size = gr.Checkbox(
                         label="Remove Unusual Sizes",
-                        value=False
+                        value=UI_DEFAULTS["remove_unusual_size"]
                     )
 
                     remove_unusual_shape = gr.Checkbox(
                         label="Remove Unusual Shapes",
-                        value=False
+                        value=UI_DEFAULTS["remove_unusual_shape"]
                     )
 
                     remove_unusual_texture = gr.Checkbox(
                         label="Remove Unusual Textures",
-                        value=False
+                        value=UI_DEFAULTS["remove_unusual_texture"]
                     )
 
                     remove_unusual_color = gr.Checkbox(
                         label="Remove Unusual Colors",
-                        value=False
+                        value=UI_DEFAULTS["remove_unusual_color"]
                     )
 
                     remove_reflections = gr.Checkbox(
                         label="Remove Objects with Strong Reflection Deviations",
-                        value=False
+                        value=UI_DEFAULTS["remove_reflections"]
                     )   
             with gr.Column(scale=1, min_width=50):
                 gr.Markdown("")
