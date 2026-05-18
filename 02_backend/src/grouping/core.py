@@ -52,10 +52,15 @@ def assign_to_qr_groups(
 def _build_output(state: GroupingState, ctx: GroupingContext):
     groups = [{"qr": q, "items": []} for q in ctx.qrs]
     rejected = []
-    group_indices = _compute_group_indices(state.assign, len(ctx.qrs)) 
+    group_indices = _compute_group_indices(state.assign, len(ctx.qrs))
 
     for i, o in enumerate(ctx.objs):
         k = int(state.assign[i])
+
+        if ctx.config.keep_anchor and state.anchor[k] == i:
+            groups[k]["items"].append(o)
+            continue
+
         idxk = group_indices[k]
         reject, *_ = _evaluate_rejection(
             i,

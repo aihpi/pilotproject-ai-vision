@@ -194,9 +194,6 @@ cython_debug/
 .cursorindexingignore
 
 # Daten
-02_backend/data
-02_backend/src/main.py
-02_backend/src/object_detector.py
 *.pth
 04_models/wechat_qr/detect.caffemodel
 04_models/wechat_qr/detect.prototxt

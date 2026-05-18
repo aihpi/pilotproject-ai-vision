@@ -16,4 +16,4 @@ config = GroupingConfig(
 )
 
 min_area_frac = 0.002
-max_area_frac = 0.40
+max_area_frac = 0.80

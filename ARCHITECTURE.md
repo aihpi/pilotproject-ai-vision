@@ -1,423 +1,343 @@
-# AI-Vision — Architektur und Funktionsweise
+# AI-Vision — Architecture and Workflow
 
-Diese Datei beschreibt, **was** das Tool tut, **wie** die Pipeline intern arbeitet,
-**welche Stellen** für externe Nutzer austauschbar sind, und **wo seine Grenzen**
-liegen. Sie ist als Einstieg für Personen gedacht, die das Tool verstehen oder
-für eigene Anwendungsfälle anpassen wollen — ohne den Code Zeile für Zeile lesen
-zu müssen.
+[English](ARCHITECTURE.md) | [Deutsch](ARCHITECTURE.de.md)
+
+This document describes **what** the tool does, **how** the pipeline works internally, **which parts** are intended to be customized by external users, and **where its limits** are. It is meant as an entry point for people who want to understand or adapt the tool for their own use cases — without reading the code line by line.
 
 ---
 
-## 1. Was tut das Tool?
+## 1. What does the tool do?
 
-Das Tool nimmt **ein Bild** und **eine CSV mit Soll-Zählungen** entgegen, findet
-im Bild **Anker** (z. B. QR-Codes oder Barcodes), segmentiert die einzelnen
-Objekte, ordnet jedes Objekt dem nächstpassenden Anker zu und prüft die
-gefundene Anzahl gegen die CSV. Das Ergebnis ist ein annotiertes Bild plus eine
-Statusaussage pro Anker (Anzahl korrekt / falsch / Anker nicht erkannt).
+The tool takes **an image** and **a CSV with expected counts**, locates **anchors** (e.g. QR codes or barcodes) in the image, segments individual objects, assigns each object to the nearest matching anchor and checks the resulting counts against the CSV. The output is an annotated image plus a status per anchor (count correct / wrong / anchor not detected).
 
-Zielanwendung ist halb­automatisierte Inventur: pro Marker sollen `n` Objekte
-liegen — das Tool sagt, ob das stimmt.
+The target application is semi-automated inventory: `n` objects are expected per marker — the tool tells you whether this is the case.
 
 ---
 
-## 2. Anker-Konzept
+## 2. Anchor concept
 
-Ein **Anker** ist ein eindeutig identifizierbarer Marker im Bild, der eine
-Objektgruppe definiert. Aktuell werden zwei Anker-Typen unterstützt:
+An **anchor** is a uniquely identifiable marker in the image that defines an object group. Two anchor types are currently supported:
 
-- **QR-Codes** (Standard, [qr_detect.py](02_backend/src/qr_detect.py))
-- **Barcodes** (optional, standardmäßig deaktiviert,
-  [barcode_detect.py](02_backend/src/barcode_detect.py))
+- **QR codes** (default, [qr_detect.py](02_backend/src/qr_detect.py))
+- **Barcodes** (optional, disabled by default, [barcode_detect.py](02_backend/src/barcode_detect.py))
 
-Im weiteren Text wird durchgängig der Begriff *Anker* verwendet. QR-Codes sind
-nur **ein Beispiel** für eine Anker-Implementierung — denkbar wären auch
-AprilTags, ArUco-Marker oder andere identifizierbare Marker. Was der Anker
-liefert, ist immer dasselbe: eine Position im Bild und einen identifizierenden
-Text, der mit der CSV abgeglichen wird.
+The term *anchor* is used consistently throughout this document. QR codes are only **one example** of an anchor implementation — AprilTags, ArUco markers or other identifiable markers would also be conceivable. What an anchor delivers is always the same: a position in the image and an identifying text that is matched against the CSV.
 
-Wenn das Tool keinen Anker findet, geht es in einen Sonderfall — siehe
-Abschnitt 6.
+If the tool finds no anchor at all, it enters a special case — see section 6.
 
 ---
 
-## 3. Pipeline im Überblick
+## 3. Pipeline overview
 
 ```
-Bild + CSV ─► Anker-Erkennung (QR/Barcode)
-           ─► Bild-Crop auf Inventur-Bereich
-           ─► SAM3 Text-Prompt-Segmentierung ─► Masken
-           ─► Hard-Merge stark überlappender Masken
-           ─► Masken → Objekte mit Features
-           ─► Zuordnung Objekte → Anker-Gruppen (iterativ)
-           ─► Outlier-Reject pro Gruppe
-           ─► Trust-Score + Debug-Bild
-           ─► Vergleich gegen CSV-Soll
+Image + CSV ─► anchor detection (QR / barcode)
+            ─► image crop to inventory region
+            ─► SAM3 text-prompt segmentation ─► masks
+            ─► hard-merge of strongly overlapping masks
+            ─► masks → objects with features
+            ─► assignment objects → anchor groups (iterative)
+            ─► per-group outlier reject
+            ─► trust score + debug image
+            ─► comparison against CSV expected counts
 ```
 
-Hauptfunktion: `process_image()` in [pipeline.py](02_backend/src/pipeline.py).
+Main entry point: `process_image()` in [pipeline.py](02_backend/src/pipeline.py).
 
 ---
 
-## 4. Features pro Objekt
+## 4. Features per object
 
-Aus jeder segmentierten Maske wird ein Objekt-Dictionary mit mehreren
-Feature-Gruppen erzeugt ([features/](02_backend/src/features/)). Diese
-Features sind die Grundlage für Gruppierung und Outlier-Erkennung.
+For each segmented mask an object dictionary is created with several feature groups ([features/](02_backend/src/features/)). These features are the basis for grouping and outlier detection.
 
-### Geometrie ([core.py](02_backend/src/features/core.py))
-- **Bbox** — umschließendes Rechteck der Maske
-- **Centroid** — Schwerpunkt (Mittelwert der Maskenpixel)
-- **Area** — Anzahl Pixel in der Maske
-- **Aspect Ratio** — Breite/Höhe der Bbox
+### Geometry ([core.py](02_backend/src/features/core.py))
+- **Bbox** — enclosing rectangle of the mask
+- **Centroid** — center of mass (mean of mask pixels)
+- **Area** — number of pixels in the mask
+- **Aspect ratio** — width / height of the bbox
 
-### Größe ([size.py](02_backend/src/features/size.py))
-PCA über die Maskenpixel liefert Haupt- und Nebenachse. Beide werden zusammen
-mit der Fläche **log-skaliert** abgespeichert.
+### Size ([size.py](02_backend/src/features/size.py))
+A PCA over the mask pixels yields major and minor axis. Both are stored together with the area, **log-scaled**.
 
-- Vorteil: rotationsinvariant in der Bildebene und über mehrere
-  Größenordnungen vergleichbar.
-- Verwendung: Größen-Cost-Term im Grouping (`gamma`) und Größen-Outlier-Reject
-  (`axis_gate`, `reject_margin`).
+- Advantage: rotation-invariant in the image plane and comparable across several orders of magnitude.
+- Used by: size cost term in grouping (`gamma`) and size outlier reject (`axis_gate`, `reject_margin`).
 
-### Form ([shape.py](02_backend/src/features/shape.py))
-Aus der größten Kontur der Maske werden zehn Form-Deskriptoren berechnet:
-- **Solidity** = Fläche / Konvex-Hülle (Maß für Konkavität)
-- **Extent** = Fläche / Bbox-Fläche (Maß für Bbox-Ausfüllung)
-- **Circularity** = `4π · Fläche / Umfang²` (Maß für Rundheit)
-- **7 log-Hu-Moments** — translations-, rotations- und skalierungs­invariante
-  Form-Beschreibung
+### Shape ([shape.py](02_backend/src/features/shape.py))
+Ten shape descriptors are computed from the largest contour of the mask:
 
-Verwendung: Form-Cost-Term im Grouping (`beta`) und Form-Outlier-Reject
-(`matchshape_gate`).
+- **Solidity** = area / convex hull (concavity measure)
+- **Extent** = area / bbox area (bbox-fill measure)
+- **Circularity** = `4π · area / perimeter²` (roundness measure)
+- **7 log-Hu moments** — translation-, rotation- and scale-invariant shape description
 
-### Farbe ([color.py](02_backend/src/features/color.py))
-Mittelwert und Standardabweichung der Maskenpixel im **LAB-Farbraum**.
+Used by: shape cost term in grouping (`beta`) and shape outlier reject (`matchshape_gate`).
 
-- Warum LAB statt BGR/RGB: in LAB ist die Helligkeit (L) sauber von den beiden
-  Farb­kanälen (a, b) getrennt. Lichtschwankungen wirken sich primär auf L
-  aus, nicht auf den Farbton.
-- Verwendung: Color-Outlier-Reject im Grouping (z-Score gegen Gruppen-Median).
+### Color ([color.py](02_backend/src/features/color.py))
+Mean and standard deviation of the mask pixels in the **LAB color space**.
 
-### Textur ([texture.py](02_backend/src/features/texture.py))
-- **Gray Mean / Std** — Helligkeit und Helligkeits­streuung der Maskenpixel
-- **Laplacian Variance** — Varianz des Laplace-Filters auf der Maske; misst,
-  wie strukturiert/scharf die Oberfläche ist (glatt ≈ klein, rau/bedruckt ≈ groß)
+- Why LAB instead of BGR/RGB: in LAB, luminance (L) is cleanly separated from the two chromatic channels (a, b). Lighting changes primarily affect L, not hue.
+- Used by: color outlier reject in grouping (z-score against group median).
 
-Verwendung: Texture-Outlier-Reject (`texture_reject_th`).
+### Texture ([texture.py](02_backend/src/features/texture.py))
+- **Gray mean / std** — brightness and brightness spread of the mask pixels
+- **Laplacian variance** — variance of the Laplacian filter over the mask; measures how structured / sharp the surface is (smooth ≈ small, rough / printed ≈ large)
 
-### Highlight-Flag ([flags.py](02_backend/src/features/flags.py))
-Bool: liegt der Anteil sehr heller Pixel über einer Schwelle? Gedacht als
-einfacher Reflexions-/Glanzlicht-Indikator.
+Used by: texture outlier reject (`texture_reject_th`).
 
-Verwendung: Highlight-Outlier-Reject (Mehrheits­vergleich innerhalb der Gruppe).
+### Highlight flag ([flags.py](02_backend/src/features/flags.py))
+Bool: is the fraction of very bright pixels above a threshold? Used as a simple reflection / glare indicator.
+
+Used by: highlight outlier reject (majority comparison within the group).
 
 ---
 
-## 5. Grouping-Logik
+## 5. Grouping logic
 
-Implementierung: [grouping/](02_backend/src/grouping/). Eingang sind die
-Objekte (mit Features) und die Anker. Ablauf:
+Implementation: [grouping/](02_backend/src/grouping/). The inputs are the objects (with features) and the anchors. Workflow:
 
-### 5.1 Anker-Auswahl pro Anker
-Quelle: [state.py:_select_anchors](02_backend/src/grouping/state.py#L116)
+### 5.1 Anchor representative per anchor
+Source: [state.py:_select_anchors](02_backend/src/grouping/state.py#L116)
 
-Pro Anker wird ein **Anker-Repräsentant** bestimmt — das Objekt, das die
-Gruppe initial repräsentiert:
+A **representative object** is determined for each anchor — the object that initially represents the group:
 
-1. Liegt **genau ein** Objekt an der Anker-Position → das ist der
-   Repräsentant.
-2. Liegen **mehrere** Objekte dort → das räumlich nächste / größte gewinnt.
-3. Liegt **keines** dort → das räumlich nächstliegende Objekt im Bild.
+1. **Exactly one** object lies at the anchor position → that is the representative.
+2. **Several** objects there → the spatially closest / largest one wins.
+3. **None** there → the spatially closest object in the image.
 
-Standardmäßig (`enforce_unique_anchor=True`) darf jedes Objekt nur einen Anker
-repräsentieren — ist es schon vergeben, wird es übersprungen.
+By default (`enforce_unique_anchor=True`) each object may represent only one anchor — if it is already taken, it is skipped.
 
-### 5.2 Initial-Zuordnung
-Jedes Objekt wird seinem nächstliegenden Anker zugewiesen (Distance-Transform
-auf den Masken).
+### 5.2 Initial assignment
+Each object is assigned to its nearest anchor (distance transform on the masks).
 
-### 5.3 Overlap-Komponenten
-Quelle: [graph.py](02_backend/src/grouping/graph.py)
+### 5.3 Overlap components
+Source: [graph.py](02_backend/src/grouping/graph.py)
 
-Objekte, die sich **berühren oder überlappen**, werden zu einer Komponente
-verschmolzen. Diese Komponente wandert in der späteren Iteration **gemeinsam**
-zwischen Gruppen — zusammenhängende Strukturen bleiben also erhalten.
+Objects that **touch or overlap** are merged into a component. In the subsequent iteration this component moves **as a whole** between groups — connected structures are preserved.
 
-### 5.4 Iterative Verfeinerung
-Quelle: [assignment.py:_refine_assignments](02_backend/src/grouping/assignment.py#L7)
+### 5.4 Iterative refinement
+Source: [assignment.py:_refine_assignments](02_backend/src/grouping/assignment.py#L7)
 
-Pro Iteration wird jede Komponente derjenigen Gruppe zugewiesen, die die
-niedrigsten Kosten erzeugt:
+Per iteration, each component is assigned to the group that yields the lowest cost:
 
 ```
-cost = α · Anker-Distanz
-     + β · Form-Abweichung vom Gruppen-Prototyp
-     + γ · Größen-Abweichung vom Gruppen-Prototyp
-     − neighbor_weight · Bonus_für_berührende_Nachbarn_in_gleicher_Gruppe
+cost = α · anchor distance
+     + β · shape deviation from group prototype
+     + γ · size deviation from group prototype
+     − neighbor_weight · bonus_for_touching_neighbors_in_same_group
 ```
 
-Anschließend werden die Prototypen jeder Gruppe (Median oder Mean der aktuell
-zugeordneten Objekte) neu berechnet. Abbruch entweder, wenn nichts mehr
-wechselt (`early_stop`) oder die maximale Iterations­zahl `iters` erreicht
-ist.
+Afterwards the prototypes of each group (median or mean of the currently assigned objects) are recomputed. The loop terminates either when nothing changes anymore (`early_stop`) or when the maximum iteration count `iters` is reached.
 
-### 5.5 Gates während der Zuordnung
-Bevor ein Objekt einer Gruppe überhaupt zugewiesen wird, müssen es zwei harte
-Gates passieren — sofern aktiv:
+### 5.5 Gates during assignment
+Before an object is assigned to a group at all, it has to pass two hard gates — when active:
 
-- **`axis_gate`** — Größen-Abweichung vom Gruppen-Prototyp darf eine Schwelle
-  nicht überschreiten
-- **`matchshape_gate`** — Form-Distanz (OpenCV `matchShapes`) zum Gruppen-Median
-  darf eine Schwelle nicht überschreiten
+- **`axis_gate`** — size deviation from the group prototype must not exceed a threshold
+- **`matchshape_gate`** — shape distance (OpenCV `matchShapes`) to the group median must not exceed a threshold
 
-Sind die Gates deaktiviert, darf jedes Objekt jeder Gruppe beitreten —
-Filterung passiert dann nur noch im Reject.
+When the gates are disabled, every object may join any group — filtering then happens only via reject.
 
-### 5.6 Outlier-Reject am Ende
-Quelle: [rejection.py](02_backend/src/grouping/rejection.py)
+### 5.6 Final outlier reject
+Source: [rejection.py](02_backend/src/grouping/rejection.py)
 
-Nach der finalen Zuordnung wird jedes Objekt gegen den Rest seiner Gruppe
-geprüft:
+After the final assignment, each object is checked against the rest of its group:
 
-- **`shape_bad`** / **`size_bad`** — Form/Größe weichen über
-  `gate · reject_margin` ab
-- **`color_bad`** — z-Score auf LAB-Median der Gruppe > `color_reject_th`
-- **`texture_bad`** — z-Score auf Laplacian-Varianz > `texture_reject_th`
-- **`highlight_bad`** — Highlight-Status passt nicht zur Gruppen­mehrheit
+- **`shape_bad`** / **`size_bad`** — shape / size exceeds `gate · reject_margin`
+- **`color_bad`** — z-score on LAB median of the group > `color_reject_th`
+- **`texture_bad`** — z-score on Laplacian variance > `texture_reject_th`
+- **`highlight_bad`** — highlight status disagrees with the group majority
 
-Verworfen wird, wenn:
+An object is rejected when:
 
 ```
-(shape_bad ODER size_bad) UND (color_bad ODER texture_bad ODER highlight_bad)
-ODER
-size_bad allein über harte Schwelle
+(shape_bad OR size_bad) AND (color_bad OR texture_bad OR highlight_bad)
+OR
+size_bad alone above the hard threshold
 ```
 
-**Schutzregel:** Berührt das Objekt seine Gruppen­mitglieder stark
-(`strong_touch`), wird **nichts** verworfen — Touch schlägt jedes Indiz, weil
-zusammenhängende Strukturen (z. B. ein langes Bauteil über mehrere Masken)
-nicht künstlich zerlegt werden sollen.
+**Protection rule:** If the object strongly touches its group members (`strong_touch`), **nothing** is rejected — touch beats every indicator, because connected structures (e.g. a long part spread across several masks) should not be artificially split.
 
-Statistik-basierte Rejects (Color, Texture, Highlight) springen erst ab
-`min_group_size_stats=3` Mitgliedern an. Bei Gruppen mit 1–2 Objekten ist nur
-Größen-/Form-Filterung aktiv.
+Statistics-based rejects (color, texture, highlight) only fire from `min_group_size_stats=3` members onwards. For groups with 1–2 objects only size / shape filtering is active.
 
-### 5.7 Trust-Score pro Gruppe
-Quelle: [pipeline.py:_group_trust](02_backend/src/pipeline.py#L51)
+### 5.7 Per-group trust score
+Source: [pipeline.py:_group_trust](02_backend/src/pipeline.py#L51)
 
-Kombiniert die mittlere Touch-Stärke der Gruppen­mitglieder mit der
-Größen­streuung — je homogener und kompakter die Gruppe, desto höher der
-Score. Der Wert dient zur Sortierung/Inspektion, ist aber keine kalibrierte
-Wahrscheinlichkeit (siehe Limitationen).
+Combines the average touch strength of the group members with the size variance — the more homogeneous and compact the group, the higher the score. The value is used for sorting / inspection but is **not** a calibrated probability (see Limitations).
 
 ---
 
-## 6. Sonderfall: kein Anker erkannt
+## 6. Special case: no anchor detected
 
-Quelle: [grouping/core.py:33-37](02_backend/src/grouping/core.py#L33-L37)
+Source: [grouping/core.py:33-37](02_backend/src/grouping/core.py#L33-L37)
 
-Wenn im Bild **kein Anker** decodiert werden kann, verhält sich die Pipeline
-so:
+When **no anchor** can be decoded in the image, the pipeline behaves as follows:
 
-- Alle segmentierten Objekte landen in **einer einzigen anonymen Gruppe**
-  (`qr=None`).
-- Es findet **kein Reject** statt — Größen-/Form-/Farb-/Textur-Outlier werden
-  nicht entfernt.
-- Es findet **kein Soll-Vergleich** statt — der Trust-Score ist standardmäßig 1.0.
-- Die Inventur-Funktion bewertet diesen Fall als Fehler (`status =
-  qr_not_detected`), weil ohne Anker keine Soll-Vergleichsbasis existiert.
+- All segmented objects land in **a single anonymous group** (`qr=None`).
+- **No reject** is performed — size / shape / color / texture outliers are not removed.
+- **No expected-count comparison** is performed — the trust score defaults to 1.0.
+- The inventory function rates this case as a failure (`status = qr_not_detected`), because without an anchor there is no basis for an expected-count comparison.
 
-Das Tool kann auch in diesem Fall ein annotiertes Bild liefern (alle Objekte
-mit Bbox), aber **keine Aussage** der Form „X Stück zu Marker Y".
+The tool can still deliver an annotated image in this case (all objects with bbox), but **no statement** of the form "X items at marker Y".
 
 ---
 
-## 7. Was extern austauschbar/anpassbar ist
+## 7. Externally swappable / customizable points
 
-Alle Stellen, an denen externe Nutzer das Tool an ihren Anwendungsfall
-anpassen können, befinden sich in einer Handvoll von Config-Klassen und
-Preset-Dateien.
+All places where external users can adapt the tool to their use case live in a handful of config classes and preset files.
 
-### Anker-Konfiguration
+### Anchor configuration
 [config.py](02_backend/src/config.py) — `QrConfig`, `BarcodeConfig`
 
-- Detektor (`wechat` / `zxing`)
-- Pfade zu den WeChat-Modell­dateien
-- Preprocessing-Flag, Strict-Modus
-- Barcode an/aus, Größen­filter, Decode-Versuche (Skalen, Winkel)
+- Detector (`wechat` / `zxing`)
+- Paths to the WeChat model files
+- Preprocessing flag, strict mode
+- Barcode on / off, size filters, decode attempts (scales, angles)
 
-### Grouping-Verhalten
+### Grouping behavior
 [config.py:GroupingConfig](02_backend/src/config.py#L5)
 
-| Kategorie | Parameter | Wirkung |
+| Category | Parameter | Effect |
 |---|---|---|
-| **Cost-Gewichte** | `alpha`, `beta`, `gamma`, `neighbor_weight` | Gewichtung von Anker-Nähe, Form, Größe und Touch-Bonus bei der Zuordnung |
-| **Gates** (während Zuordnung) | `axis_gate`, `matchshape_gate`, `enable_size_gate`, `enable_matchshape_gate` | Wie streng beim Eintritt in eine Gruppe gefiltert wird |
-| **Reject** (nach Zuordnung) | `enable_final_reject`, `reject_margin`, `texture_reject_th`, `color_reject_th`, `color_texture_reject_th`, `use_highlight_reject`, `color_weight` | Welche Outlier-Kriterien aktiv sind und wie streng |
-| **Iteration** | `iters`, `early_stop`, `use_adaptive_gamma` | Konvergenz-Verhalten |
-| **Anker-Verhalten** | `keep_anchor`, `enforce_unique_anchor`, `rad_mul` | Wie Anker behandelt und wie weit ihre Reichweite ist |
+| **Cost weights** | `alpha`, `beta`, `gamma`, `neighbor_weight` | Weighting of anchor proximity, shape, size and touch bonus during assignment |
+| **Gates** (during assignment) | `axis_gate`, `matchshape_gate`, `enable_size_gate`, `enable_matchshape_gate` | How strictly an object is filtered when entering a group |
+| **Reject** (after assignment) | `enable_final_reject`, `reject_margin`, `texture_reject_th`, `color_reject_th`, `color_texture_reject_th`, `use_highlight_reject`, `color_weight` | Which outlier criteria are active and how strict |
+| **Iteration** | `iters`, `early_stop`, `use_adaptive_gamma` | Convergence behavior |
+| **Anchor behavior** | `keep_anchor`, `enforce_unique_anchor`, `rad_mul` | How anchors are handled and how far their reach extends |
 
 ### Presets
-- [config_default.py](02_backend/src/config_default.py) — Pipeline-Standard mit
-  allen Rejects aktiv, `beta=1.5`. Wird in den Tests verwendet.
-- [config_web.py](02_backend/src/config_web.py) — robustere, weniger aggressive
-  Vorlage für die Webtool-Schieber: alle Rejects aus, `beta=2.0`.
+- [config_default.py](02_backend/src/config_default.py) — pipeline default with all rejects active, `beta=1.5`. Used in the tests.
+- [config_web.py](02_backend/src/config_web.py) — preset tuned for the web tool sliders: typical reject configuration and `beta=2.0`. Also loaded by [inventory.py](02_backend/src/inventory.py) as the default preset.
+- [config_tuned.py](02_backend/src/config_tuned.py) — **automatically** generated by [tuning.py](02_backend/src/tuning.py) and contains the best parameter combination optimized against a ground-truth CSV. Overwritten on every tuning run.
 
-> **Hinweis:** Der echte Pipeline-Default für `beta` ist 1.5. Das Webtool-Radio
-> rundet die Anzeige auf 2.0 — das ist ein UI-Detail, kein Pipeline-Defaultwert.
+> **Note:** The true pipeline default for `beta` is 1.5. The web tool slider rounds the display to 2.0 — that is a UI detail, not a pipeline default value.
 
-### Segmentierungs-Prompts
-[segmentation.py](02_backend/src/segmentation.py) — die Textprompts an SAM3
-steuern, **was** überhaupt gefunden wird. Der Standard ist breit gefasst
-(`"foreground object"`, `"item"`, `"thing"`); für engere Domänen können hier
-spezifische Begriffe gesetzt werden („machine parts", „bottles", …).
+### Segmentation prompts
+[segmentation.py](02_backend/src/segmentation.py) — the text prompts to SAM3 control **what** is found at all. The default is broad (`"foreground object"`, `"item"`, `"thing"`); for narrower domains, specific terms can be set here ("machine parts", "bottles", …).
 
-### Größen­filter
-- `min_area_frac` — Masken kleiner als dieser Anteil der Bildfläche werden
-  vor dem Grouping verworfen
-- `max_area_frac` — Masken größer als dieser Anteil werden ebenfalls verworfen
+### Size filter
+- `min_area_frac` — masks smaller than this fraction of the image area are discarded before grouping
+- `max_area_frac` — masks larger than this fraction are also discarded
 
-### Crop-Bereich
-[config.py:DEFAULT_CROP](02_backend/src/config.py#L97) — definiert den
-ausgewerteten Bildbereich (relative Koordinaten). Anpassen, wenn der
-Inventur-Bereich nicht zentral im Bild liegt.
+### Crop region
+[config.py:DEFAULT_CROP](02_backend/src/config.py#L97) — defines the evaluated image region (relative coordinates). Adjust if the inventory region is not central in the image.
 
 ---
 
-## 8. Benutzung — Webtool
+## 8. Usage — web tool
 
-[01_frontend/app.py](01_frontend/app.py) ist eine Gradio-App, die `process_image()`
-interaktiv ausführt:
+[01_frontend/app.py](01_frontend/app.py) is a Gradio app that runs `process_image()` interactively:
 
-1. Bild hochladen, optional CSV mit Soll-Zählungen
-2. Spalten der CSV mappen (Datei, Anker-Text, Objekt-Anzahl)
-3. Wichtige Config-Regler bedienen (Größen-/Form-Toleranzen, Reject-Schalter,
-   Anker-Einfluss usw.)
-4. Pipeline laufen lassen — annotiertes Output-Bild plus Inventur-Zusammenfassung
-   werden angezeigt
+1. Upload an image, optionally a CSV with expected counts
+2. Map the CSV columns (file, anchor text, object count)
+3. Operate the relevant config sliders (size / shape tolerances, reject toggles, anchor influence, …)
+4. Run the pipeline — annotated output image plus inventory summary are displayed
 
 Start:
 ```bash
 python 01_frontend/app.py
 ```
 
-Die App läuft lokal auf `http://localhost:7860`. Es werden keine Bilder oder
-Daten an externe Dienste gesendet.
+The app runs locally on `http://localhost:7860`. No images or data are sent to external services.
 
 ---
 
-## 9. Benutzung — API-Modul
+## 9. Usage — API module
 
-Für programmatischen Zugriff steht
-[02_backend/src/inventory.py](02_backend/src/inventory.py) bereit. Damit kann
-die Pipeline aus Skripten oder Notebooks heraus aufgerufen werden, ohne dass
-ein Webtool manuell bedient werden muss.
+For programmatic access [02_backend/src/inventory.py](02_backend/src/inventory.py) is available. It allows the pipeline to be called from scripts or notebooks without operating a web tool manually.
 
-### Funktion `check_inventory()`
+### Function `check_inventory()`
 
 ```python
 from inventory import check_inventory
 
 result, image = check_inventory(
-    image_path="foto.jpg",
-    csv_path="soll.csv",
-    file_col="file",
-    qr_col="qr_text",
-    object_count_col="object_count",
-    show=False,                  # True ⇒ Live-Viewer im Browser
+    image_path="photo.jpg",
+    csv_path="expected.csv",
+    file_col="Filename",
+    qr_col="Anchor",
+    object_count_col="Amount",
+    show=False,                  # True ⇒ live viewer in the browser
 )
 ```
 
-Wichtigste Parameter:
+Most important parameters:
 
-| Parameter | Default | Bedeutung |
+| Parameter | Default | Meaning |
 |---|---|---|
-| `image_path` | — | Pfad zum Bild |
-| `csv_path` | — | Pfad zur CSV mit Soll-Zählungen |
-| `file_col` / `qr_col` / `object_count_col` | `"file"` / `"qr_text"` / `"object_count"` | CSV-Spaltenmapping |
-| `config` | `config_default.config` | `GroupingConfig`-Objekt |
-| `min_area_frac` / `max_area_frac` | aus Preset | Größenfilter |
-| `device` | `"cpu"` | SAM3-Device (`"cpu"` / `"cuda"`) |
-| `prompts` | Standard-Prompts | SAM3-Textprompts |
-| `qr_config` | mit WeChat-Defaults | `QrConfig`-Objekt |
-| `barcode_config` | deaktiviert | `BarcodeConfig`-Objekt |
-| `save_image_to` | `None` | optional: Pfad zum Speichern des annotierten Bilds |
-| `show` | `False` | bei `True` öffnet sich der Live-Viewer (siehe unten) |
-| `server_port` | `7861` | Port des Viewers (nicht 7860, um nicht mit dem Webtool zu kollidieren) |
+| `image_path` | — | path to the image |
+| `csv_path` | — | path to the CSV with expected counts |
+| `file_col` / `qr_col` / `object_count_col` | `"Filename"` / `"Anchor"` / `"Amount"` | CSV column mapping |
+| `name_col` | `"Object Name"` | CSV column with the object name (shown in result cards) |
+| `config` | `config_web.config` | `GroupingConfig` instance |
+| `min_area_frac` / `max_area_frac` | from preset | size filter |
+| `device` | `"cpu"` | SAM3 device (`"cpu"` / `"cuda"` / `"mps"`) |
+| `prompts` | default prompts | SAM3 text prompts |
+| `qr_config` | with WeChat defaults | `QrConfig` instance |
+| `barcode_config` | disabled | `BarcodeConfig` instance |
+| `save_image_to` | `None` | optional: path to save the annotated image |
+| `show` | `False` | when `True` the live viewer opens (see below) |
+| `server_port` | `7861` | viewer port (not 7860 — avoids collision with the web tool) |
 
-### Rückgabe — `InventoryResult` + Bild
+### Return value — `InventoryResult` + image
 
-Die Funktion gibt ein Tupel zurück:
+The function returns a tuple:
 
 ```python
-result: InventoryResult        # strukturierte Inventur-Daten
-image:  np.ndarray (BGR)       # annotiertes Output-Bild mit Banner und Bboxen
+result: InventoryResult        # structured inventory data
+image:  np.ndarray (BGR)       # annotated output image with banner and bboxes
 ```
 
-**`InventoryResult`-Felder:**
+**`InventoryResult` fields:**
 
-| Feld | Typ | Bedeutung |
+| Field | Type | Meaning |
 |---|---|---|
-| `status` | str | einer von `"success"`, `"qr_not_detected"`, `"qr_group_missing"`, `"wrong_object_count"`, `"no_expected_data"` |
-| `ok` | bool | Gesamt-Flag — `True` nur bei `status == "success"` |
-| `per_anchor` | dict[str, AnchorResult] | pro Anker: Soll, Ist, eigene `ok`-Flag |
-| `message` | str | menschenlesbare Fehler-/Erfolgsmeldung (leer bei `success`) |
-| `image_name` | str | Dateiname des verarbeiteten Bildes |
+| `status` | str | one of `"success"`, `"qr_not_detected"`, `"qr_group_missing"`, `"wrong_object_count"`, `"no_expected_data"` |
+| `ok` | bool | overall flag — `True` only when `status == "success"` |
+| `per_anchor` | dict[str, AnchorResult] | per anchor: expected, detected, own `ok` flag |
+| `message` | str | human-readable error / success message (empty on `success`) |
+| `image_name` | str | filename of the processed image |
+| `trust_score` | Optional[float] | overall recognition confidence (0–1, averaged over the groups) |
+| `failure_reasons` | list[str] | concrete diagnostic strings for any non-success case (e.g. "Too few objects for Nails: 4 of 5") |
+| `total_detected` | Optional[int] | only on `qr_not_detected`: total number of segmented objects (comparable against the sum of expected counts) |
+| `total_expected` | Optional[int] | only on `qr_not_detected`: sum of all expected counts from the CSV |
 
-**`AnchorResult`-Felder** (pro Eintrag in `per_anchor`):
+**`AnchorResult` fields** (per entry in `per_anchor`):
 
-| Feld | Typ | Bedeutung |
+| Field | Type | Meaning |
 |---|---|---|
-| `anchor_text` | str | dekodierter Anker-Inhalt (z. B. QR-Text) |
-| `expected` | int | Soll-Anzahl aus der CSV |
-| `detected` | int | Ist-Anzahl aus der Pipeline |
-| `ok` | bool | `True`, wenn `expected == detected` |
+| `anchor_text` | str | decoded anchor content (e.g. QR text) |
+| `expected` | int | expected count from the CSV |
+| `detected` | int | detected count from the pipeline |
+| `ok` | bool | `True` when `expected == detected` |
+| `object_name` | str | human-readable object name (from the `Object Name` column of the CSV) |
+| `trust_score` | Optional[float] | confidence value of the individual group (0–1) |
 
-`InventoryResult.to_json(indent=2)` liefert eine JSON-String-Repräsentation.
+`InventoryResult.to_json(indent=2)` yields a JSON-string representation.
 
-**Hinweis zu `per_anchor`:** Bei `qr_not_detected` und `qr_group_missing`
-enthält `per_anchor` alle erwarteten Anker (mit `detected=0` und `ok=False`,
-sofern nicht erkannt). Anker, die im Bild detektiert werden, aber nicht in der
-CSV stehen, werden ignoriert (gleiche Logik wie der pytest-Test). Bei
-`no_expected_data` ist `per_anchor` leer.
+**Note on `per_anchor`:** On `qr_not_detected` and `qr_group_missing`, `per_anchor` contains all expected anchors (with `detected=0` and `ok=False` if not detected). Anchors detected in the image but not present in the CSV are ignored (same logic as the pytest test). On `no_expected_data` `per_anchor` is empty.
 
-### Status-Reihenfolge
+### Status order
 
-Bei mehreren möglichen Fehlern gewinnt der zuerst zutreffende:
+When several failures are possible, the first applicable one wins:
 
-1. `no_expected_data` — Bildname nicht in CSV
-2. `qr_not_detected` — kein Anker im Bild gefunden
-3. `qr_group_missing` — mindestens ein erwarteter Anker nicht decodiert / keiner Gruppe zugeordnet
-4. `wrong_object_count` — mindestens eine Anzahl stimmt nicht
-5. `success` — alles passt
+1. `no_expected_data` — image name not in the CSV
+2. `qr_not_detected` — no anchor found in the image
+3. `qr_group_missing` — at least one expected anchor not decoded / not assigned to any group
+4. `wrong_object_count` — at least one count mismatches
+5. `success` — everything matches
 
-### Live-Viewer mit `show=True`
+### Live viewer with `show=True`
 
-Bei `show=True` startet beim ersten Aufruf ein Gradio-Viewer im Hintergrund
-(Default-Port 7861) und öffnet automatisch einen Browser-Tab. Jeder weitere
-Aufruf mit `show=True` fügt das neue Ergebnis der Liste hinzu — der **Tab
-bleibt offen** und wird nicht neu gestartet.
+With `show=True` a Gradio viewer starts in the background on the first call (default port 7861) and automatically opens a browser tab. Every further call with `show=True` adds the new result to the list — the **tab stays open** and is not restarted.
 
-Der Viewer hat zwei Bereiche:
+The viewer has two areas:
 
-- **Links — Liste der verarbeiteten Bilder.** Refresht sich automatisch jede
-  Sekunde, sodass neue Ergebnisse beim Pipeline-Lauf erscheinen, ohne
-  manuelles Reload. Ein Filter-Dropdown (alle / erfolgreich / fehlgeschlagen /
-  kein Anker / falsche Zählung) und eine Suchbox (nach Dateiname) helfen bei
-  großen Batches.
-- **Rechts — Detail-Ansicht.** Wird **nur** durch Klick auf einen Eintrag in
-  der Liste aktualisiert, läuft also nicht als Film durch. Zeigt das
-  annotierte Bild, einen Status-Badge, eine Tabelle mit Soll/Ist pro Anker
-  und die Fehlermeldung (falls vorhanden).
+- **Left — list of processed images.** An HTML table with status icon, filename and status text. It auto-refreshes every second via a JS `setInterval`, so new results appear during the pipeline run without a manual reload. Above it: a filter dropdown (`all`, `success`, `failed`, `no anchor`, `wrong count`), a search box (filename match) and a **"Select image to view" dropdown** with the currently visible entries — the detail view is triggered via this dropdown.
+- **Right — detail view.** Updates when the dropdown selection changes. Shows the annotated image and a series of **colored result cards**: an overall card with status and reliability score, one card per anchor with expected / detected / object name and per-anchor reliability, and — on failures — a "Possible Failure Reasons" card with the diagnostic strings from `result.failure_reasons`. On `qr_not_detected` an additional total-count card (sum of detected vs sum of expected) is shown.
 
-Default-Filter beim Öffnen ist `alle`.
+The default filter on opening is `all`.
 
-### Lebenszyklus des Viewers
+### Viewer lifecycle
 
-Der Gradio-Server lebt nur, solange der Python-Prozess lebt. Endet das Skript
-direkt nach dem letzten `check_inventory(..., show=True)`-Aufruf, schließt der
-Browser-Tab mit. Um den Tab am Leben zu erhalten:
+The Gradio server lives only as long as the Python process. If the script ends right after the last `check_inventory(..., show=True)` call, the browser tab closes too. To keep the tab alive:
 
 ```python
 from inventory import check_inventory, wait_for_viewer
@@ -425,22 +345,22 @@ from inventory import check_inventory, wait_for_viewer
 for path in image_paths:
     check_inventory(path, csv_path, show=True)
 
-wait_for_viewer()    # blockiert bis Strg-C; Tab bleibt nutzbar
+wait_for_viewer()    # blocks until Ctrl-C; tab stays usable
 ```
 
-`close_viewer()` beendet den Server programmatisch.
+`close_viewer()` shuts the server down programmatically.
 
-### Beispiel — Batch-Verarbeitung mit Inspektion
+### Example — batch processing with inspection
 
 ```python
 from inventory import check_inventory, wait_for_viewer
 
 results = []
 for path in image_paths:
-    result, _ = check_inventory(path, "soll.csv", show=True)
+    result, _ = check_inventory(path, "expected.csv", show=True)
     results.append(result)
 
-# JSON-Export der Gesamt-Auswertung
+# JSON export of the overall evaluation
 import json
 summary = {
     "total": len(results),
@@ -449,119 +369,144 @@ summary = {
     "items": [json.loads(r.to_json()) for r in results],
 }
 
-# Browser-Tab offen halten, damit User die Ergebnisse durchklicken kann
+# Keep browser tab open so users can click through the results
 wait_for_viewer()
 ```
 
 ---
 
-## 10. Tests
+## 10. Batch demo — `run_inventory_demo.py`
 
-[03_tests/test_segment_objects.py](03_tests/test_segment_objects.py) enthält
-einen Pytest-basierten Batch-Test, der die komplette Pipeline gegen ein
-CSV-Datenset laufen lässt:
+[02_backend/src/run_inventory_demo.py](02_backend/src/run_inventory_demo.py) is a thin CLI wrapper around `check_inventory()` that processes a complete image folder and stores annotated results in a directory tree — while the live viewer from section 9.5 runs in the browser.
+
+```bash
+python 02_backend/src/run_inventory_demo.py \
+       --csv path/to/ground_truth.csv \
+       --img-dir path/to/images
+```
+
+Behavior:
+- discovers all images in `--img-dir` (extensions `jpg`, `jpeg`, `png`, `bmp`, `tif`, `tiff`)
+- calls `check_inventory(..., show=True)` per image — the viewer opens automatically after the first result
+- writes the annotated image to `--output-dir/success/` or `.../failed/` (default output: `03_tests/outputs/inventory_demo/`)
+- catches exceptions per image and logs them without killing the entire run
+- prints a summary at the end (total / success / failed / errors / per status)
+- stays alive after the last image via `wait_for_viewer()` so the browser tab remains usable; Ctrl-C shuts down cleanly
+
+Important flags (full list in `--help` and the [User Guide](USER_GUIDE.md#4-run_inventory_demopy--batch-mode)):
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--no-save` | off | do not write annotated images to disk |
+| `--no-viewer` | off | run as batch only — no browser |
+| `--limit N` | unlimited | process only the first N images |
+| `--server-port` | 7861 | viewer port (change if 7861 is busy) |
+| `--device` | `cpu` | `cpu` / `cuda` / `mps` |
+
+---
+
+## 11. Hyperparameter tuning — `tuning.py`
+
+[02_backend/src/tuning.py](02_backend/src/tuning.py) searches for a GroupingConfig that aligns the detected object counts with a ground-truth CSV. **Optuna** with the TPE sampler is used.
+
+### Workflow
+
+1. **Precompute**: SAM3 + QR detection is run once per image; the result (masks + QRs + crop) is stored as a pickle in `02_backend/test_data/.tuning_cache/`, keyed by MD5 of the image content. On a second run the SAM inference is skipped.
+2. **Optuna loop**: per trial, the TPE sampler suggests a parameter combination. From the full pipeline only the fast stages now run (filter → `objects_from_masks` → `assign_to_qr_groups`).
+3. **Scoring**: loss = sum `|expected − detected|` over all images × anchors. Images without a recognizable QR are skipped (they would contribute equally to every trial), logged separately in `skipped_no_qr`. `exact_match_count` is tracked per trial as a secondary metric.
+4. **Output**: best trial as `02_backend/src/config_tuned.py` (full `GroupingConfig` plus `min_area_frac` / `max_area_frac` as module-level variables) and all trials in `03_tests/outputs/tuning_results.json`.
+
+### Conditional sampling
+
+The search space is conditional in `full` mode: if e.g. `enable_size_gate=False` is selected for a trial, `axis_gate` and `axis_gate_touch` are not suggested at all for that trial — Optuna does not waste trials on inactive dimensions.
+
+### Modes
+
+- **`--mode full`** (default) — ~30 tunable parameters, including all gate sub-thresholds and reject thresholds. Optuna needs ~30–50 warm-up trials; for meaningful convergence budget 300+ trials.
+- **`--mode web`** — 14 tunable parameters, identical to what `config_web.py` exposes (cost weights, gate thresholds, five reject booleans, `color_weight`, area fractions). Converges faster; useful for interactive iteration. Budget 140–280 trials.
+- **`--mode minimal`** — 7 tunable parameters only: `alpha`, `beta`, `gamma`, `axis_gate`, `matchshape_gate`, `min_area_frac`, `max_area_frac`. All five reject booleans (`enable_size_gate`, `enable_matchshape_gate`, `enable_final_reject`, `use_texture_reject`, `use_highlight_reject`) are pinned to True. Other GroupingConfig fields keep their defaults. Best starting point — converges reliably within 70–140 trials.
+
+Rule of thumb for trial budget: at least **10–20 trials per tunable parameter**. With ~30 parameters in `full` mode and only 50–100 trials, TPE rarely gets past warm-up and best trials tend to appear by accident in the early random phase.
+
+### How many images to tune on
+
+Tune on a curated subset of 50–100 diverse, representative images, not the full raw dataset:
+
+- Images without a recognizable QR are auto-skipped (`skipped_no_qr`); they only inflate precompute time.
+- Physically unsolvable cases (severe occlusion, stacked objects) create a constant loss offset that no parameter change can defeat, weakening TPE's signal-to-noise ratio.
+
+After tuning, validate the resulting config on the full raw dataset via `pytest 03_tests/test_segment_objects.py`.
+
+### Using the tuned config
+
+`config_tuned.py` is a complete, importable preset. It is activated by a single import switch:
+
+```python
+import config_tuned as preset    # instead of config_default / config_web
+```
+
+Affected places: [inventory.py](02_backend/src/inventory.py#L15), [test_segment_objects.py](03_tests/test_segment_objects.py#L13), [app.py](01_frontend/app.py).
+
+---
+
+## 12. Tests
+
+[03_tests/test_segment_objects.py](03_tests/test_segment_objects.py) contains a pytest-based batch test that runs the full pipeline against a CSV dataset:
 
 ```bash
 pytest 03_tests/test_segment_objects.py \
-       --csv=<pfad_zur_csv> \
-       --img-dir=<bilder-ordner>
+       --csv=<path_to_csv> \
+       --img-dir=<images-folder>
 ```
 
 Output:
-- annotierte Bilder pro Fall in `03_tests/outputs/inventory_success/` bzw.
-  `inventory_failed/`
-- `inventory_summary.json` mit Quoten und Fehler-Kategorien
-- `failed_inventory_cases.json` mit Detail­fehlern pro Bild
+- annotated images per case in `03_tests/outputs/inventory_success/` or `inventory_failed/`
+- `inventory_summary.json` with success rates and failure categories
+- `failed_inventory_cases.json` with detailed failures per image
 
-Die Test-Logik ist identisch zur geplanten API-Funktion — nur als Batch.
-
----
-
-## 11. Limitationen
-
-Das Tool arbeitet **ohne gelabelte Trainingsdaten** und kombiniert ein
-vortrainiertes Segmentierungs­modell (SAM3) mit heuristischer Gruppierung und
-Outlier-Erkennung. Daraus ergeben sich systematische Grenzen, die je nach
-Anwendungsfall Anpassungen erfordern können.
-
-### Bildinhalt und Aufnahme­bedingungen
-- **Stark überlappende Objekte** — Hard-Merge greift erst ab 80 % Überlappung
-  ([segmentation.py:78](02_backend/src/segmentation.py#L78)). Im Bereich
-  dazwischen (~40–80 %) kann es passieren, dass eine Maske doppelt zählt oder
-  zwei Objekte als eines erkannt werden. SAM3 trennt verdeckte oder
-  aufeinander­gestapelte Teile oft nicht sauber.
-- **Schlechte Lichtverhältnisse** — Reflexionen, harte Schlagschatten und
-  stark wechselnde Farb­temperatur verzerren Farb- und Textur-Features. Der
-  Highlight-Reject ist heuristisch und fängt nur klare Glanzlichter, keine
-  flächige Über-/Unter­belichtung. Empfehlung: gleichmäßiges, diffuses Licht.
-- **Verschiedene Blickwinkel** — Form-Features (Hu-Moments, Solidity) und
-  PCA-Größen­achsen sind rotationsinvariant **in der Bildebene**, aber
-  **nicht** perspektiv­invariant. Ein Bauteil von oben hat andere Form-Werte
-  als dasselbe Teil von der Seite — landet u. U. in unterschiedlichen Gruppen
-  oder wird per Reject als Outlier verworfen. Empfehlung: Bilder mit
-  konsistenter Kameraperspektive.
-- **Objekte außerhalb der SAM3-Domäne** — SAM3 segmentiert prompt-basiert mit
-  allgemeinen Begriffen. Sehr feine, sehr dünne, transparente oder
-  hoch­spezialisierte Objekte (Drähte, Glas, Objekte mit ähnlicher
-  Hintergrund­farbe) werden u. U. nicht erkannt — auch nicht durch andere
-  Prompts. Lösung wäre hier nur Fine-Tuning oder ein domänen­spezifischer
-  Detektor.
-
-### Pipeline-Architektur
-- **Anker-Erkennung als Single Point of Failure** — wird der Anker nicht
-  decodiert (zu klein, zu stark gedreht, beschädigt, Reflexion auf dem Code),
-  schlägt die Inventur für dieses Bild fehl, auch wenn die Objekte perfekt
-  segmentiert wurden.
-- **CSV-Matching ist exakt** — Soll-Zählungen werden über exakte
-  Text-Gleichheit des Anker-Inhalts gefunden. Decodier-Tippfehler (z. B.
-  0/O-Verwechslung) führen zu `qr_group_missing`, obwohl der Anker physisch
-  vorhanden ist.
-- **Statistik-basierter Reject braucht Gruppengröße ≥ 3** — Color-/Texture-/
-  Highlight-Outlier-Erkennung springt erst bei mindestens drei Objekten pro
-  Gruppe an ([rejection.py:83](02_backend/src/grouping/rejection.py#L83)).
-  Bei 1–2 Objekten pro Anker ist nur Größen-/Form-Filterung aktiv.
-- **Touch-Logik kann Fremdobjekte „verkleben"** — berühren sich zwei Objekte
-  unterschiedlicher Klassen, werden sie als Komponente behandelt und
-  gemeinsam einer Gruppe zugewiesen
-  ([state.py:84](02_backend/src/grouping/state.py#L84)). In dichten Schütt­ablagen
-  kann das Falsch-Zuordnungen erzeugen.
-- **Fester Bild-Crop** — `DEFAULT_CROP` definiert den ausgewerteten
-  Bildbereich. Liegt der Inventur-Bereich außerhalb (verschobene Kamera,
-  anderes Layout), gehen Objekte verloren — Anpassung in der Config nötig.
-- **Feste relative Größen­filter** — `min_area_frac` / `max_area_frac` sind
-  in % der Bildfläche. Bei stark variabler Aufnahme­distanz oder gemischten
-  Objekt­größen müssen die Werte pro Use Case kalibriert werden.
-
-### Performance und Vertrauen
-- **SAM3 ohne GPU langsam** — auf CPU dauert die Segmentierung pro Bild
-  mehrere Sekunden. Für Batch-Verarbeitung praktisch nur mit GPU sinnvoll.
-- **Trust-Score ist informativ, kein verlässliches Konfidenzmaß** — er
-  kombiniert Touch-Mittel und Größen­streuung
-  ([pipeline.py:51](02_backend/src/pipeline.py#L51)) und eignet sich zum
-  Sortieren von Ergebnissen, ersetzt aber keine kalibrierte Wahrscheinlichkeit.
+The test logic is identical to the API function — just run as a batch.
 
 ---
 
-## 12. Installation
+## 13. Limitations
 
-Setup, Abhängigkeiten und Modell­dateien sind in der [README.md](README.md)
-unter *Setup and Installation* dokumentiert. Kurzfassung:
+The tool operates **without labeled training data** and combines a pretrained segmentation model (SAM3) with heuristic grouping and outlier detection. From this follow systematic limits that may require adaptation depending on the use case.
 
-1. Python 3.10 in Conda- oder venv-Umgebung anlegen
+### Image content and capture conditions
+- **Strongly overlapping objects** — the hard-merge only kicks in from 80 % overlap ([segmentation.py:78](02_backend/src/segmentation.py#L78)). In between (~40–80 %) a mask may double-count or two objects may be detected as one. SAM3 often does not cleanly separate occluded or stacked parts.
+- **Poor lighting** — reflections, hard cast shadows and strongly varying color temperature distort color and texture features. The highlight reject is heuristic and only catches clear glare, not large-area over- / underexposure. Recommendation: even, diffuse light.
+- **Different viewing angles** — shape features (Hu moments, solidity) and PCA size axes are rotation-invariant **in the image plane** but **not** perspective-invariant. A part viewed from above has different shape values than the same part from the side — it may end up in different groups or be rejected as an outlier. Recommendation: images with a consistent camera perspective.
+- **Objects outside the SAM3 domain** — SAM3 segments prompt-based with generic terms. Very fine, very thin, transparent or highly specialized objects (wires, glass, objects with a similar background color) may not be detected — not even with other prompts. The remedy here would be fine-tuning or a domain-specific detector.
+
+### Pipeline architecture
+- **Anchor detection as a single point of failure** — if the anchor is not decoded (too small, too rotated, damaged, reflection on the code), the inventory check fails for that image even when the objects were segmented perfectly.
+- **CSV matching is exact** — expected counts are looked up via exact text equality of the anchor content. Decoding typos (e.g. 0 / O confusion) lead to `qr_group_missing` even though the anchor is physically present.
+- **Statistics-based reject needs group size ≥ 3** — color / texture / highlight outlier detection only fires for groups with at least three objects ([rejection.py:83](02_backend/src/grouping/rejection.py#L83)). For groups with 1–2 objects only size / shape filtering is active.
+- **Touch logic can "glue" foreign objects together** — if two objects of different classes touch each other, they are treated as one component and assigned to a group together ([state.py:84](02_backend/src/grouping/state.py#L84)). In dense bulk piles this can produce misassignments.
+- **Fixed image crop** — `DEFAULT_CROP` defines the evaluated image region. If the inventory region is outside (shifted camera, different layout), objects are lost — adjustment in the config is required.
+- **Fixed relative size filters** — `min_area_frac` / `max_area_frac` are fractions of the image area. With strongly varying capture distance or mixed object sizes the values have to be calibrated per use case.
+
+### Performance and confidence
+- **SAM3 is slow without a GPU** — on CPU segmentation takes several seconds per image. Practical batch processing requires a GPU.
+- **The trust score is informative, not a reliable confidence measure** — it combines mean touch and size spread ([pipeline.py:51](02_backend/src/pipeline.py#L51)) and is useful for sorting results, but it does not replace a calibrated probability.
+
+---
+
+## 14. Installation
+
+Setup, dependencies and model files are documented in [README.md](README.md) under *Setup and Installation*. Short version:
+
+1. Create a Python 3.10 environment using Conda or venv
 2. `pip install -r 02_backend/requirements.txt`
-3. WeChat-QR-Modelle in `04_models/wechat_qr/` ablegen (siehe Hinweis unten)
+3. Place the WeChat QR models in `04_models/wechat_qr/` (see note below)
 
-### Hinweis zu den WeChat-QR-Modellen
+### Note on the WeChat QR models
 
-Die Modelldateien
+The model files
 
 - `detect.prototxt`
 - `detect.caffemodel`
 - `sr.prototxt`
 - `sr.caffemodel`
 
-sind **nicht im Repository enthalten** und müssen separat von Hugging Face
-bezogen und manuell unter `04_models/wechat_qr/` abgelegt werden. Ohne diese
-Dateien schlägt die QR-Erkennung fehl, und die Pipeline meldet für jedes Bild
-`qr_not_detected`. Falls der Zugriff bei Hugging Face beschränkt ist, muss
-der Zugang vorher angefragt werden.
+are **not included in the repository** and have to be obtained separately and placed manually under `04_models/wechat_qr/`. Without these files QR detection fails and the pipeline reports `qr_not_detected` for every image. If access on the upstream source is restricted, request it beforehand.

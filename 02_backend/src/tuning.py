@@ -56,14 +56,28 @@ def auto_device() -> str:
 
 # --- dataset -----------------------------------------------------------------
 
-def load_dataset(csv_path: Path, img_dir: Path) -> List[Tuple[Path, Dict[str, int]]]:
+def load_dataset(
+    csv_path: Path,
+    img_dir: Path,
+    file_col: str = "Filename",
+    qr_col: str = "Anchor",
+    amount_col: str = "Amount",
+) -> List[Tuple[Path, Dict[str, int]]]:
     data: Dict[str, Dict[str, int]] = {}
     with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csvmod.DictReader(f)
+        if not reader.fieldnames:
+            raise ValueError(f"CSV {csv_path} has no header row")
+        missing = [c for c in (file_col, qr_col, amount_col) if c not in reader.fieldnames]
+        if missing:
+            raise ValueError(
+                f"CSV {csv_path} is missing required columns {missing}. "
+                f"Found columns: {list(reader.fieldnames)}"
+            )
         for row in reader:
-            filename = (row.get("Filename") or "").strip()
-            anchor = (row.get("Anchor") or "").strip()
-            amount = (row.get("Amount") or "").strip()
+            filename = (row.get(file_col) or "").strip()
+            anchor = (row.get(qr_col) or "").strip()
+            amount = (row.get(amount_col) or "").strip()
             if not filename or not anchor or not amount:
                 continue
             img_path = (img_dir / filename).resolve()
@@ -206,10 +220,81 @@ def score_config(
 
 # --- search space -----------------------------------------------------------
 
-def suggest_params(trial) -> Tuple[GroupingConfig, float, float]:
+def _suggest_params_minimal(trial) -> Tuple[GroupingConfig, float, float]:
+    """Minimal search space: cost weights (alpha, beta, gamma), gate thresholds
+    (axis_gate, matchshape_gate) and area fractions. All five enable/use
+    booleans are forced to True so filtering stays active. All other
+    GroupingConfig fields keep their defaults."""
+    p: Dict[str, Any] = {}
+
+    # Cost weights
+    p["alpha"] = trial.suggest_float("alpha", 0.5, 6.0)
+    p["beta"] = trial.suggest_float("beta", 0.3, 4.5)
+    p["gamma"] = trial.suggest_float("gamma", 0.5, 6.0)
+
+    # Gate thresholds
+    p["axis_gate"] = trial.suggest_float("axis_gate", 0.05, 0.6)
+    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.5)
+
+    # Filtering forced on
+    p["enable_size_gate"] = True
+    p["enable_matchshape_gate"] = True
+    p["enable_final_reject"] = True
+    p["use_texture_reject"] = True
+    p["use_highlight_reject"] = True
+
+    min_area_frac = trial.suggest_float("min_area_frac", 1e-4, 1e-2, log=True)
+    max_area_frac = trial.suggest_float("max_area_frac", 0.15, 0.85)
+
+    return GroupingConfig(**p), min_area_frac, max_area_frac
+
+
+def _suggest_params_web(trial) -> Tuple[GroupingConfig, float, float]:
+    """Small search space mirroring config_web's parameters."""
+    p: Dict[str, Any] = {}
+
+    # Cost weights
+    p["alpha"] = trial.suggest_float("alpha", 0.5, 6.0)
+    p["beta"] = trial.suggest_float("beta", 0.3, 4.5)
+    p["gamma"] = trial.suggest_float("gamma", 0.5, 6.0)
+    p["neighbor_weight"] = trial.suggest_float("neighbor_weight", 0.5, 9.0)
+
+    # Gate thresholds (tuned even when the gates are off, since the gates
+    # themselves are also tunable below)
+    p["axis_gate"] = trial.suggest_float("axis_gate", 0.05, 0.6)
+    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.5)
+
+    # Color weight (0.0 = effectively off, matching config_web's default)
+    p["color_weight"] = trial.suggest_float("color_weight", 0.0, 1.5)
+
+    # Five booleans that config_web pins to False — let Optuna decide
+    p["enable_size_gate"] = trial.suggest_categorical("enable_size_gate", [True, False])
+    p["enable_matchshape_gate"] = trial.suggest_categorical("enable_matchshape_gate", [True, False])
+    p["enable_final_reject"] = trial.suggest_categorical("enable_final_reject", [True, False])
+    p["use_texture_reject"] = trial.suggest_categorical("use_texture_reject", [True, False])
+    p["use_highlight_reject"] = trial.suggest_categorical("use_highlight_reject", [True, False])
+
+    min_area_frac = trial.suggest_float("min_area_frac", 1e-4, 1e-2, log=True)
+    max_area_frac = trial.suggest_float("max_area_frac", 0.15, 0.85)
+
+    return GroupingConfig(**p), min_area_frac, max_area_frac
+
+
+def suggest_params(trial, mode: str = "full") -> Tuple[GroupingConfig, float, float]:
     """Build a GroupingConfig + min/max_area_frac from an Optuna trial.
+
+    mode="full": ~30 parameters incl. all gate sub-params and reject thresholds.
+    mode="web":  small focused search space mirroring what config_web touches —
+                 cost weights, gate thresholds, color_weight, the five enable/
+                 use booleans, and min/max_area_frac. Other fields keep
+                 GroupingConfig() defaults.
+
     Conditional params (e.g. axis_gate when enable_size_gate=False) are
-    skipped so trials don't waste samples on dead dimensions."""
+    skipped in full mode so trials don't waste samples on dead dimensions."""
+    if mode == "web":
+        return _suggest_params_web(trial)
+    if mode == "minimal":
+        return _suggest_params_minimal(trial)
     p: Dict[str, Any] = {}
 
     # cost weights
@@ -340,6 +425,10 @@ def tune_parameters(
     cache_dir: Optional[Path],
     prompts: tuple = DEFAULT_PROMPTS,
     config_tuned_path: Optional[Path] = None,
+    file_col: str = "Filename",
+    qr_col: str = "Anchor",
+    amount_col: str = "Amount",
+    mode: str = "full",
 ) -> Dict[str, Any]:
     import optuna
     from optuna.samplers import TPESampler
@@ -350,7 +439,13 @@ def tune_parameters(
     qr_config = QrConfig(enabled=True, wechat_models=WECHAT_MODELS)
     barcode_config = BarcodeConfig(enabled=False)
 
-    dataset = load_dataset(csv_path, img_dir)
+    dataset = load_dataset(
+        csv_path,
+        img_dir,
+        file_col=file_col,
+        qr_col=qr_col,
+        amount_col=amount_col,
+    )
     print(f"[tuning] dataset: {len(dataset)} images")
 
     precomputed: List[Tuple[Dict[str, Any], Dict[str, int]]] = []
@@ -379,7 +474,7 @@ def tune_parameters(
         raise RuntimeError("No usable images (QR detection failed everywhere).")
 
     def objective(trial):
-        config, min_a, max_a = suggest_params(trial)
+        config, min_a, max_a = suggest_params(trial, mode=mode)
         total_err = 0
         exact_count = 0
         for pre, expected in precomputed:
@@ -474,6 +569,19 @@ def main() -> None:
                         default=str(PROJECT_ROOT / "03_tests" / "outputs"))
     parser.add_argument("--prompts", default=",".join(DEFAULT_PROMPTS),
                         help="Comma-separated SAM3 prompts.")
+    parser.add_argument("--file-col", default="Filename",
+                        help="CSV column with image filename.")
+    parser.add_argument("--qr-col", default="Anchor",
+                        help="CSV column with QR/anchor text.")
+    parser.add_argument("--amount-col", default="Amount",
+                        help="CSV column with expected object count.")
+    parser.add_argument("--mode", choices=["full", "web", "minimal"], default="full",
+                        help="full = ~30 parameter search space. "
+                             "web = small subset matching config_web (cost weights, "
+                             "gate thresholds, 5 enable/use booleans, area fracs). "
+                             "minimal = 7 parameters only (alpha, beta, gamma, "
+                             "axis_gate, matchshape_gate, min/max_area_frac); "
+                             "all reject booleans forced to True.")
     args = parser.parse_args()
 
     device = args.device or auto_device()
@@ -491,6 +599,10 @@ def main() -> None:
         output_dir=Path(args.output_dir).resolve(),
         cache_dir=cache_dir,
         prompts=prompts,
+        file_col=args.file_col,
+        qr_col=args.qr_col,
+        amount_col=args.amount_col,
+        mode=args.mode,
     )
 
 

@@ -84,6 +84,9 @@ def test_qr(img_path: Path, expected_qr_content):
     got = list(dict.fromkeys(sorted(d.get("text", "") for d in det)))
     exp = list(dict.fromkeys(sorted(expected_qr_content)))
 
+    print("got",got)
+    print("expected", exp)
+
     if got != exp:
         FAILED_QR.append({
             "image": img_path.name,
