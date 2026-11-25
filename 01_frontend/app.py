@@ -17,7 +17,18 @@ with open(LOGO_PATH, "rb") as f:
 
 from pipeline import process_image, load_image
 from config import GroupingConfig, BarcodeConfig, QrConfig
-import config_default as preset
+
+# --camera: live view from the USB camera instead of image upload (conference demo)
+CAMERA_MODE = "--camera" in sys.argv
+
+if CAMERA_MODE:
+    import config_conference as preset
+    from camera import Camera
+    camera = Camera(preset.camera_index, preset.camera_width, preset.camera_height, preset.crop, preset.gamma, preset.flatten, preset.sharpen,
+                    preset.corners, preset.denoise, preset.black_point, preset.white_point)
+else:
+    import config_default as preset
+    camera = None
 
 
 UI_DEFAULTS = {
@@ -448,8 +459,17 @@ def run_pipeline(
     use_qr_anchor,
     use_barcode_anchor,
     ):
-    if image_path is None:
+    if camera is not None:
+        bgr = camera.snapshot()
+        if bgr is None:
+            return None, "<div style='color:#fca5a5;'>No camera frame available.</div>"
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        filename = None  # TODO: CSV matching for camera captures
+    elif image_path is None:
         return None, "<div style='color:#fca5a5;'>No image chosen.</div>"
+    else:
+        bgr, rgb = load_image(image_path)
+        filename = Path(image_path).name
 
     mapping = {
         "filename": col_file,
@@ -457,9 +477,6 @@ def run_pipeline(
         "expected_count": col_count,
         "object_name": col_name,
     }
-
-    bgr, rgb = load_image(image_path)
-    filename = Path(image_path).name
 
     config = build_config(
     size_tolerance,
@@ -730,6 +747,14 @@ button:hover {
 
 .image-frame:has(img[src])::after {
     display: none !important;
+}
+
+/* Live-Kamera */
+.live-frame img {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 14px;
 }
 
 /* Checkbox-Bereich */
@@ -1261,13 +1286,18 @@ with gr.Blocks() as demo:
                     )
                 gr.Markdown(" ") 
                 gr.Markdown(" ") 
-                gr.Markdown("#### Image")
-                input_image = gr.Image(
-                    type="filepath",
-                    label="Upload Image",
-                    sources=["upload"],
-                    elem_classes=["image-frame"],
-                )
+                if CAMERA_MODE:
+                    gr.Markdown("#### Live Camera")
+                    gr.HTML('<img src="/stream" />', elem_classes=["live-frame"])
+                    input_image = gr.State(None)
+                else:
+                    gr.Markdown("#### Image")
+                    input_image = gr.Image(
+                        type="filepath",
+                        label="Upload Image",
+                        sources=["upload"],
+                        elem_classes=["image-frame"],
+                    )
                 with gr.Accordion("Validation Data (CSV)", open=False):
                     csv_file = gr.File(
                         label="Upload CSV",
@@ -1303,12 +1333,13 @@ with gr.Blocks() as demo:
                         elem_classes=["param-slider"],
                     )
 
-                run_btn = gr.Button("Run", elem_classes=["run-btn"])
-                gr.Markdown(" ") 
-                gr.Markdown(" ") 
-                clear_btn = gr.Button("✕ Clear Image")
-                gr.Markdown(" ") 
-                gr.Markdown(" ") 
+                run_btn = gr.Button("Capture & Analyze" if CAMERA_MODE else "Run", elem_classes=["run-btn"])
+                gr.Markdown(" ")
+                gr.Markdown(" ")
+                if not CAMERA_MODE:
+                    clear_btn = gr.Button("✕ Clear Image")
+                    gr.Markdown(" ")
+                    gr.Markdown(" ")
                 gr.Markdown("#### Adjust Parameters")
                 with gr.Accordion("Anchor Types", open=False):
                     use_qr_anchor = gr.Checkbox(
@@ -1519,11 +1550,26 @@ with gr.Blocks() as demo:
     )
 
 
-    clear_btn.click(
-        fn=clear_image,
-        outputs=input_image
-    )
+    if not CAMERA_MODE:
+        clear_btn.click(
+            fn=clear_image,
+            outputs=input_image
+        )
 
 
 if __name__ == "__main__":
-    demo.launch(css=css, theme=theme)
+    if CAMERA_MODE:
+        from fastapi import FastAPI
+        from fastapi.responses import StreamingResponse
+        import uvicorn
+
+        app = FastAPI()
+
+        @app.get("/stream")
+        def stream():
+            return StreamingResponse(camera.mjpeg(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+        app = gr.mount_gradio_app(app, demo, path="/", css=css, theme=theme)
+        uvicorn.run(app, host="127.0.0.1", port=7860)
+    else:
+        demo.launch(css=css, theme=theme)

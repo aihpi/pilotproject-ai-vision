@@ -1,0 +1,34 @@
+from config import GroupingConfig
+
+config = GroupingConfig(
+    alpha=2.0,
+    beta=1.5,
+    gamma=2.0,
+    neighbor_weight=3.0,
+    axis_gate=0.20,
+    matchshape_gate=0.50,
+    enable_size_gate=True,
+    enable_matchshape_gate=True,
+    enable_final_reject=True,
+    use_texture_reject=True,
+    use_highlight_reject=True,
+    color_weight=0.35,
+)
+
+min_area_frac = 0.0005
+max_area_frac = 0.40
+
+# --- camera ---
+camera_index = 0
+camera_width = 2592
+camera_height = 1944
+crop = (0.0, 0.0, 1.0, 1.0)  # x, y, w, h as fraction of the frame
+# corners of the sheet (tl, tr, br, bl) as fraction of the frame; straightens the view, overrides crop
+corners = [(0.185, 0.307), (0.902, 0.214), (0.924, 0.892), (0.218, 0.946)]
+# white sheet: gamma = 2.2, flatten = True / black board: gamma = 1.0, flatten = False
+gamma = 2.2  # > 1 darkens mid-tones (objects stand out more), 1.0 = unchanged
+flatten = True  # even out uneven lighting across the crop
+sharpen = 1.5  # unsharp mask strength, 0.0 = off
+denoise = True  # smooth sensor noise before sharpening
+black_point = 20  # values below become pure black
+white_point = 240  # values above become pure white (lower = whiter background, but objects wash out)
