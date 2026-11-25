@@ -84,10 +84,13 @@ class Camera:
         bg = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
         return cv2.divide(frame, bg, scale=255)
 
-    def snapshot(self):
+    def snapshot(self, with_raw=False):
         with self._lock:
             frame = None if self._frame is None else self._frame.copy()
-        return None if frame is None else self._cropped(frame)
+        if frame is None:
+            return (None, None) if with_raw else None
+        out = self._cropped(frame)
+        return (out, frame) if with_raw else out
 
     def mjpeg(self, max_width=1280, fps=20):
         while True:

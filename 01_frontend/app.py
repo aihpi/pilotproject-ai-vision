@@ -6,6 +6,7 @@ import csv
 import io
 import base64
 import textwrap
+from datetime import datetime
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_SRC = PROJECT_ROOT / "02_backend" / "src"
@@ -426,6 +427,30 @@ def load_expected(file_obj, mapping):
 
     return data
 
+CAPTURE_DIR = PROJECT_ROOT / "05_captures"
+
+
+def save_capture(bgr, raw):
+    # processed image = exactly what the pipeline sees; raw full frame allows re-processing later
+    (CAPTURE_DIR / "raw").mkdir(parents=True, exist_ok=True)
+    filename = datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
+    cv2.imwrite(str(CAPTURE_DIR / filename), bgr)
+    cv2.imwrite(str(CAPTURE_DIR / "raw" / filename), raw)
+    return filename
+
+
+def append_labels(filename, got):
+    # one row per detected anchor; "Amount" is left empty for the true count
+    path = CAPTURE_DIR / "labels.csv"
+    is_new = not path.exists()
+    with open(path, "a", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        if is_new:
+            writer.writerow(["Filename", "Anchor", "Amount", "Detected"])
+        for anchor, count in sorted(got.items()):
+            writer.writerow([filename, anchor, "", count])
+
+
 wechat_models = {
     "detect_prototxt": "04_models/wechat_qr/detect.prototxt",
     "detect_caffemodel": "04_models/wechat_qr/detect.caffemodel",
@@ -460,11 +485,11 @@ def run_pipeline(
     use_barcode_anchor,
     ):
     if camera is not None:
-        bgr = camera.snapshot()
+        bgr, raw = camera.snapshot(with_raw=True)
         if bgr is None:
             return None, "<div style='color:#fca5a5;'>No camera frame available.</div>"
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        filename = None  # TODO: CSV matching for camera captures
+        filename = save_capture(bgr, raw)
     elif image_path is None:
         return None, "<div style='color:#fca5a5;'>No image chosen.</div>"
     else:
@@ -524,6 +549,9 @@ def run_pipeline(
         trust_count[key] = trust_count.get(key, 0) + 1
 
     group_trust = {k: trust_sum[k] / trust_count[k] for k in trust_sum}
+
+    if camera is not None:
+        append_labels(filename, got)
 
     if csv_file is not None:
         expected_data = load_expected(csv_file, mapping)
