@@ -3,6 +3,7 @@ import cv2
 import sys
 from pathlib import Path
 import csv
+import io
 import base64
 import textwrap
 
@@ -37,13 +38,25 @@ UI_DEFAULTS = {
 }
 
 
+def open_csv(file_obj):
+    # Excel on Windows/macOS often saves as cp1252 (e.g. "Stück") and with ";" as delimiter
+    raw = Path(file_obj).read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252")
+    try:
+        dialect = csv.Sniffer().sniff(text[:2048], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    return csv.DictReader(io.StringIO(text, newline=""), dialect=dialect)
+
+
 def get_csv_columns(file_obj):
     if file_obj is None:
         return []
 
-    with open(file_obj, newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        return reader.fieldnames or []
+    return open_csv(file_obj).fieldnames or []
 
 
 def update_column_dropdowns(file_obj, current_file, current_anchor, current_count, current_name):
@@ -381,26 +394,24 @@ def load_expected(file_obj, mapping):
     if not file_col or not anchor_col:
         return data
 
-    with open(file_obj, newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            filename = (row.get(file_col) or "").strip()
-            anchor = (row.get(anchor_col) or "").strip()
-            if not filename or not anchor:
-                continue
+    for row in open_csv(file_obj):
+        filename = (row.get(file_col) or "").strip()
+        anchor = (row.get(anchor_col) or "").strip()
+        if not filename or not anchor:
+            continue
 
-            count_raw = (row.get(count_col) or "0").strip() if count_col else "0"
-            try:
-                count = int(float(count_raw))
-            except (ValueError, TypeError):
-                count = 0
+        count_raw = (row.get(count_col) or "0").strip() if count_col else "0"
+        try:
+            count = int(float(count_raw))
+        except (ValueError, TypeError):
+            count = 0
 
-            entry = {
-                "count": count,
-                "name": (row.get(name_col) or "").strip() if name_col else "",
-            }
+        entry = {
+            "count": count,
+            "name": (row.get(name_col) or "").strip() if name_col else "",
+        }
 
-            data.setdefault(filename, {})[anchor] = entry
+        data.setdefault(filename, {})[anchor] = entry
 
     return data
 

@@ -118,8 +118,8 @@ def _compute_visual_outliers(i, idxk, objs, config):
     z_color = float(np.linalg.norm((objs[i]["lab"] - med_lab) / std_lab))
     z_texture = abs(objs[i]["lap_var"] - med_lap) / std_lap
 
-    color_bad = z_color > config.color_reject_th
-    texture_bad = z_texture > config.texture_reject_th
+    color_bad = config.color_weight > 0.0 and z_color > config.color_reject_th
+    texture_bad = config.use_texture_reject and z_texture > config.texture_reject_th
 
     highlight_bad = False
     if config.use_highlight_reject:

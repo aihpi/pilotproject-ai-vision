@@ -245,7 +245,11 @@ def detect_qr_codes(
         elif name == "wechat":
             if not wechat_models:
                 raise RuntimeError("wechat_models is required for detector='wechat'")
-            res = _detect_decode_wechat(image_bgr, wechat_models=wechat_models, preprocessing=preprocessing, expected=expected)
+            try:
+                res = _detect_decode_wechat(image_bgr, wechat_models=wechat_models, preprocessing=preprocessing, expected=expected)
+            except UnicodeDecodeError:
+                # OpenCV's wechat binding cannot return non-UTF-8 payloads (e.g. Latin-1 "ü"); zxing can
+                res = _detect_decode_zxing(image_bgr, preprocessing=preprocessing, expected=expected)
         else:
             raise ValueError(f"Unknown detector backend: {name}")
 
