@@ -17,15 +17,24 @@ class Camera:
         x = np.arange(256, dtype=float)
         x = np.clip((x - black_point) / (white_point - black_point), 0, 1)
         self._lut = (x ** gamma * 255).astype(np.uint8)
-        self.cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        if not self.cap.isOpened():
-            raise RuntimeError(f"Camera {index} could not be opened.")
+        self.cap = self._open(index, width, height)
 
         self._frame = None
         self._lock = threading.Lock()
         threading.Thread(target=self._reader, daemon=True).start()
+
+    @staticmethod
+    def _open(index, width, height):
+        # macOS renumbers cameras after reconnects; index=None picks the one that delivers width x height
+        for i in ([index] if index is not None else range(4)):
+            cap = cv2.VideoCapture(i, cv2.CAP_AVFOUNDATION)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            ok, frame = cap.read()
+            if ok and (index is not None or frame.shape[1] == width):
+                return cap
+            cap.release()
+        raise RuntimeError(f"No camera found with {width}x{height} (index={index}).")
 
     def _reader(self):
         while True:

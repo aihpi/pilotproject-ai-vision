@@ -19,7 +19,7 @@ min_area_frac = 0.0005
 max_area_frac = 0.40
 
 # --- camera ---
-camera_index = 0
+camera_index = None  # None = pick the camera that delivers camera_width x camera_height (the 5MP USB camera)
 camera_width = 2592
 camera_height = 1944
 crop = (0.0, 0.0, 1.0, 1.0)  # x, y, w, h as fraction of the frame
