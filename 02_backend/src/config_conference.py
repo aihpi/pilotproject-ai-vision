@@ -26,9 +26,9 @@ crop = (0.0, 0.0, 1.0, 1.0)  # x, y, w, h as fraction of the frame
 # corners of the sheet (tl, tr, br, bl) as fraction of the frame; straightens the view, overrides crop
 corners = [(0.185, 0.307), (0.902, 0.214), (0.924, 0.892), (0.218, 0.946)]
 # white sheet: gamma = 2.2, flatten = True / black board: gamma = 1.0, flatten = False
-gamma = 2.2  # > 1 darkens mid-tones (objects stand out more), 1.0 = unchanged
+gamma = 2.4  # > 1 darkens mid-tones (objects stand out more), 1.0 = unchanged
 flatten = True  # even out uneven lighting across the crop
 sharpen = 1.5  # unsharp mask strength, 0.0 = off
 denoise = True  # smooth sensor noise before sharpening
 black_point = 20  # values below become pure black
-white_point = 240  # values above become pure white (lower = whiter background, but objects wash out)
+white_point = 246  # values above become pure white (lower = whiter background, but objects wash out)
