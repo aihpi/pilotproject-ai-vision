@@ -24,7 +24,7 @@ camera_width = 2592
 camera_height = 1944
 crop = (0.0, 0.0, 1.0, 1.0)  # x, y, w, h as fraction of the frame
 # corners of the sheet (tl, tr, br, bl) as fraction of the frame; straightens the view, overrides crop
-corners = [(0.1786, 0.3108), (0.8915, 0.2162), (0.928, 0.8886), (0.2299, 0.9383)]
+corners = [(0.1775, 0.3088), (0.8973, 0.2074), (0.9323, 0.8963), (0.2245, 0.9507)]
 # white sheet: gamma = 2.2, flatten = True / black board: gamma = 1.0, flatten = False
 gamma = 2.4  # > 1 darkens mid-tones (objects stand out more), 1.0 = unchanged
 flatten = True  # even out uneven lighting across the crop
