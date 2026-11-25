@@ -7,9 +7,11 @@ import numpy as np
 
 class Camera:
     def __init__(self, index, width, height, crop=(0.0, 0.0, 1.0, 1.0), gamma=1.0, flatten=False, sharpen=0.0,
-                 corners=None, denoise=False, black_point=0, white_point=255):
+                 corners=None, denoise=False, black_point=0, white_point=255, distortion=0.0):
         self.crop = crop
         self.corners = corners
+        self.distortion = distortion
+        self._maps = None
         self.flatten = flatten
         self.sharpen = sharpen
         self.denoise = denoise
@@ -65,14 +67,27 @@ class Camera:
         return cv2.LUT(frame, self._lut)
 
     def _warp(self, frame):
-        # map the four corners (tl, tr, br, bl) onto an upright rectangle
-        h, w = frame.shape[:2]
+        # map the four corners (tl, tr, br, bl) onto an upright rectangle; computed once, then one remap per frame
+        if self._maps is None:
+            self._maps = self._build_maps(*frame.shape[:2])
+        return cv2.remap(frame, *self._maps, cv2.INTER_LINEAR)
+
+    def _build_maps(self, h, w):
+        # corners are given in the lens-corrected image, so straight sheet edges stay straight
         src = np.float32([(x * w, y * h) for x, y in self.corners])
         out_w = int(max(np.linalg.norm(src[1] - src[0]), np.linalg.norm(src[2] - src[3])))
         out_h = int(max(np.linalg.norm(src[3] - src[0]), np.linalg.norm(src[2] - src[1])))
         dst = np.float32([(0, 0), (out_w, 0), (out_w, out_h), (0, out_h)])
-        m = cv2.getPerspectiveTransform(src, dst)
-        return cv2.warpPerspective(frame, m, (out_w, out_h))
+        m = cv2.getPerspectiveTransform(dst, src)
+        gx, gy = np.meshgrid(np.arange(out_w, dtype=np.float32), np.arange(out_h, dtype=np.float32))
+        pts = cv2.perspectiveTransform(np.stack([gx, gy], -1).reshape(-1, 1, 2), m).reshape(-1, 2)
+        if self.distortion:
+            # radial lens model (k1) with focal length ~ image width, centre of the frame
+            k = np.array([[w, 0, w / 2], [0, w, h / 2], [0, 0, 1]], np.float64)
+            norm = np.column_stack([(pts[:, 0] - w / 2) / w, (pts[:, 1] - h / 2) / w, np.ones(len(pts))])
+            pts, _ = cv2.projectPoints(norm, np.zeros(3), np.zeros(3), k, np.array([self.distortion, 0, 0, 0, 0], np.float64))
+            pts = pts.reshape(-1, 2)
+        return pts[:, 0].reshape(out_h, out_w).astype(np.float32), pts[:, 1].reshape(out_h, out_w).astype(np.float32)
 
     def _flatten(self, frame):
         # divide by the paper brightness to even out uneven lighting;

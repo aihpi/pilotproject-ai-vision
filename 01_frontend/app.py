@@ -26,7 +26,7 @@ if CAMERA_MODE:
     import config_conference as preset
     from camera import Camera
     camera = Camera(preset.camera_index, preset.camera_width, preset.camera_height, preset.crop, preset.gamma, preset.flatten, preset.sharpen,
-                    preset.corners, preset.denoise, preset.black_point, preset.white_point)
+                    preset.corners, preset.denoise, preset.black_point, preset.white_point, preset.distortion)
 else:
     import config_default as preset
     camera = None
