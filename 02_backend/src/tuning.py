@@ -65,7 +65,8 @@ def _space_web(trial) -> Dict[str, Any]:
 
 
 def _space_full(trial) -> Dict[str, Any]:
-    """web + internal thresholds. Many knobs: only with many images."""
+    """web + internal thresholds. Many knobs: only with many images.
+    Feature constants (e.g. highlight thresholds) are not tuned: objects are built once per image."""
     p = _space_web(trial)
     p.update({
         "early_stop": trial.suggest_categorical("early_stop", [True, False]),
@@ -77,8 +78,6 @@ def _space_full(trial) -> Dict[str, Any]:
         "texture_reject_th": trial.suggest_float("texture_reject_th", 0.5, 6.0),
         "color_reject_th": trial.suggest_float("color_reject_th", 0.5, 6.0),
         "touch_size_relax": trial.suggest_float("touch_size_relax", 1.0, 3.0),
-        "highlight_threshold": trial.suggest_float("highlight_threshold", 150.0, 240.0),
-        "highlight_min_ratio": trial.suggest_float("highlight_min_ratio", 0.001, 0.05),
         "use_median_prototypes": trial.suggest_categorical("use_median_prototypes", [True, False]),
         "enable_shape_normalization": trial.suggest_categorical("enable_shape_normalization", [True, False]),
         "min_overlap_pixels": trial.suggest_int("min_overlap_pixels", 5, 100),
@@ -227,8 +226,9 @@ def main() -> None:
     loss_kind = "object errors" if all(img["points"] for img in images) else "count errors"
     print(f"\n[tuning] {len(images)} images, loss = {loss_kind}, mode = {args.mode}, trials = {args.trials}")
 
-    all_better = True
+    all_better, cv_ran = True, False
     if args.folds and args.folds >= 2 and len(images) >= args.folds:
+        cv_ran = True
         order = list(range(len(images)))
         random.Random(args.seed).shuffle(order)
         folds = [order[f::args.folds] for f in range(args.folds)]
@@ -246,8 +246,8 @@ def main() -> None:
     # everything that differs from the base module: tuned values and --set overrides
     params = {f.name: getattr(tuned, f.name) for f in dataclasses.fields(tuned)
               if getattr(tuned, f.name) != getattr(preset.config, f.name)}
-    verdict = ("better on every held-out fold" if all_better and args.folds
-               else "NOT better on every held-out fold - do not adopt blindly" if args.folds
+    verdict = ("better on every held-out fold" if cv_ran and all_better
+               else "NOT better on every held-out fold - do not adopt blindly" if cv_ran
                else "no cross-validation")
     note = f"{loss_kind}: base {base_l:.0f} -> tuned {tuned_l:.0f} on {len(images)} images; {verdict}."
     write_config(Path(args.out), args.config, params, preset, note)
