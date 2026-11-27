@@ -35,6 +35,7 @@ UI_DEFAULTS = {
     "remove_unusual_texture":  preset.config.use_texture_reject,
     "remove_unusual_color":    preset.config.color_weight > 0.0,
     "remove_reflections":      preset.config.use_highlight_reject,
+    "qr_carrier_counts":       preset.config.qr_carrier_counts,
 }
 
 
@@ -86,6 +87,7 @@ def build_config(
     remove_unusual_texture,
     remove_unusual_color,
     remove_reflections,
+    qr_carrier_counts=True,
 ):
     return GroupingConfig(
         alpha=float(qr_proximity_influence),
@@ -100,6 +102,7 @@ def build_config(
         use_texture_reject=bool(remove_unusual_texture),
         use_highlight_reject=bool(remove_reflections),
         color_weight=0.35 if remove_unusual_color else 0.0,
+        qr_carrier_counts=bool(qr_carrier_counts),
     )
 
 
@@ -447,6 +450,7 @@ def run_pipeline(
     col_name,
     use_qr_anchor,
     use_barcode_anchor,
+    qr_carrier_counts,
     ):
     if image_path is None:
         return None, "<div style='color:#fca5a5;'>No image chosen.</div>"
@@ -474,6 +478,7 @@ def run_pipeline(
     remove_unusual_texture,
     remove_unusual_color,
     remove_reflections,
+    qr_carrier_counts,
     )
 
     qr_config = QrConfig(
@@ -1320,6 +1325,12 @@ with gr.Blocks() as demo:
                         label="Barcodes",
                         value=False
                     )
+
+                    qr_carrier_counts = gr.Checkbox(
+                        label="Object carrying the code counts",
+                        info="Off: the card or label the code is printed on is not counted",
+                        value=UI_DEFAULTS["qr_carrier_counts"]
+                    )
                 with gr.Accordion("Segmentation", open=False):
                     with gr.Row(equal_height=True):
                         gr.Markdown("#### Object Criteria:")
@@ -1514,6 +1525,7 @@ with gr.Blocks() as demo:
             col_name,
             use_qr_anchor,
             use_barcode_anchor,
+            qr_carrier_counts,
         ],
         outputs=[output_image, output_html],
     )

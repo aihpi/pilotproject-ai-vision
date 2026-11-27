@@ -65,6 +65,32 @@ def _group_trust(items, masks_u8):
     return float(np.clip(1.0 - (0.5 * avg_touch + 0.5 * size_dev), 0.0, 1.0))
 
 
+def drop_qr_carriers(masks, qrs, max_area_ratio):
+    """Remove the mask that carries each QR code (card, label): the smallest mask covering the code,
+    if it is at most max_area_ratio times the code's area. Larger masks are objects the code lies on."""
+    drop = set()
+    for q in qrs:
+        poly = q.get("poly")
+        if poly is None or not masks:
+            continue
+        poly = np.asarray(poly, np.int32).reshape(-1, 2)
+        if len(poly) < 3:
+            continue
+        qr_mask = np.zeros(masks[0].shape, np.uint8)
+        cv2.fillPoly(qr_mask, [poly], 1)
+        qr_mask = qr_mask.astype(bool)
+        qr_area = int(qr_mask.sum())
+        if qr_area == 0:
+            continue
+        covering = [i for i, m in enumerate(masks) if np.count_nonzero(m & qr_mask) >= 0.8 * qr_area]
+        if not covering:
+            continue
+        carrier = min(covering, key=lambda i: masks[i].sum())
+        if masks[carrier].sum() <= max_area_ratio * qr_area:
+            drop.add(carrier)
+    return [m for i, m in enumerate(masks) if i not in drop]
+
+
 def process_image(
     bgr,
     rgb,
@@ -77,7 +103,36 @@ def process_image(
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
 ):
+    seg = segment_image(
+        bgr,
+        rgb,
+        device=device,
+        prompts=prompts,
+        min_area_frac=min_area_frac,
+        max_area_frac=max_area_frac,
+        expected_qrs=expected_qrs,
+        qr_config=qr_config,
+        barcode_config=barcode_config,
+    )
+    res = group_objects(bgr, seg["qrs"], seg["kept"], config=config)
 
+    dbg = draw_debug(bgr, res["groups"], rejected=res["rejected"])
+    return (dbg, res["groups"], res["rejected"], len(seg["qrs"]), len(res["masks"]),
+            len(seg["dropped"]), res["trust_score"])
+
+
+def segment_image(
+    bgr,
+    rgb,
+    device="cpu",
+    prompts=DEFAULT_PROMPTS,
+    min_area_frac=0.01,
+    max_area_frac=0.40,
+    expected_qrs=None,
+    qr_config: Optional[QrConfig] = None,
+    barcode_config: Optional[BarcodeConfig] = None,
+):
+    """Slow, config-independent part: QR/barcode detection and SAM masks (full-image coordinates)."""
     H, W = bgr.shape[:2]
 
     qrs = detect_codes(
@@ -102,14 +157,26 @@ def process_image(
     )
     kept = _project_masks_to_full_image(kept, bgr.shape, crop_box)
     dropped = _project_masks_to_full_image(dropped, bgr.shape, crop_box)
+    return {"qrs": qrs, "kept": kept, "dropped": dropped}
+
+
+def group_objects(bgr, qrs, kept, config=None):
+    """Fast, config-dependent part: merge masks, features, grouping to QR anchors, trust."""
+    H, W = bgr.shape[:2]
+
+    config = config or GroupingConfig()
+
+    # drop the QR carrier before merging, so a card merged with a touching object cannot take it along
+    if not config.qr_carrier_counts:
+        kept = drop_qr_carriers(kept, qrs, config.qr_carrier_max_area_ratio)
 
     # hard merge if mask are strongly overlapping
-    kept = hard_merge_overlaps(bgr, kept)
+    masks = hard_merge_overlaps(bgr, kept)
 
     # masks to objects
     objs = objects_from_masks(
         bgr,
-        kept,
+        masks,
         config=config,
         include_distance_transform=True,
     )
@@ -135,5 +202,4 @@ def process_image(
     else:
         trust_score = 1.0
 
-    dbg = draw_debug(bgr, groups, rejected=rejected)
-    return dbg, groups, rejected, len(qrs), len(kept), len(dropped), trust_score
+    return {"groups": groups, "rejected": rejected, "masks": masks, "trust_score": trust_score}

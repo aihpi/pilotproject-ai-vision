@@ -25,6 +25,14 @@ class GroupingConfig:
     keep_anchor: bool = False
     enforce_unique_anchor: bool = True
 
+    # --- QR carrier ---
+    # False: the mask carrying the QR code (card, label) is not counted and never an anchor.
+    qr_carrier_counts: bool = True
+    # only masks up to this many times the QR area count as carrier (relative to the code, no fixed
+    # card size): a card or label is a few times the code (conference cards 3-4.5x), an object the
+    # code merely lies on is larger (advent calendars 11-13x) and is kept
+    qr_carrier_max_area_ratio: float = 8.0
+
     # --- gates ---
     enable_size_gate: bool = True
     axis_gate: float = 0.20
