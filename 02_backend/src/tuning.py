@@ -234,7 +234,7 @@ def _suggest_params_minimal(trial) -> Tuple[GroupingConfig, float, float]:
 
     # Gate thresholds
     p["axis_gate"] = trial.suggest_float("axis_gate", 0.05, 0.6)
-    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.5)
+    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.0)
 
     # Filtering forced on
     p["enable_size_gate"] = True
@@ -262,7 +262,7 @@ def _suggest_params_web(trial) -> Tuple[GroupingConfig, float, float]:
     # Gate thresholds (tuned even when the gates are off, since the gates
     # themselves are also tunable below)
     p["axis_gate"] = trial.suggest_float("axis_gate", 0.05, 0.6)
-    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.5)
+    p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.0)
 
     # Color weight (0.0 = effectively off, matching config_web's default)
     p["color_weight"] = trial.suggest_float("color_weight", 0.0, 1.5)
@@ -325,7 +325,7 @@ def suggest_params(trial, mode: str = "full") -> Tuple[GroupingConfig, float, fl
     # shape gate
     p["enable_matchshape_gate"] = trial.suggest_categorical("enable_matchshape_gate", [True, False])
     if p["enable_matchshape_gate"]:
-        p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.5)
+        p["matchshape_gate"] = trial.suggest_float("matchshape_gate", 0.1, 1.0)
 
     # fallback
     p["allow_fallback_assignment"] = trial.suggest_categorical("allow_fallback_assignment", [True, False])

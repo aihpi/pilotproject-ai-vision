@@ -199,18 +199,50 @@ def _precompute_dpos(objs, qrs, DT, W, H, config):
 
     return mat
 
+_SILHOUETTE_SIZE = 64
+
+
+def _canonical_silhouette(contour):
+    """Contour rotated onto its main axis and scaled to a fixed area, drawn on a small canvas."""
+    m = cv2.moments(contour)
+    if m["m00"] <= 0:
+        return None
+    cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
+    cov = np.array([[m["mu20"], m["mu11"]], [m["mu11"], m["mu02"]]]) / m["m00"]
+    _, vecs = np.linalg.eigh(cov)
+    rot = vecs[:, ::-1].T  # rows: main axis, minor axis
+    pts = (contour.reshape(-1, 2).astype(np.float64) - (cx, cy)) @ rot.T
+    pts *= (_SILHOUETTE_SIZE * 0.3) / np.sqrt(m["m00"])  # equal area for every object
+    canvas = np.zeros((_SILHOUETTE_SIZE, _SILHOUETTE_SIZE), np.uint8)
+    cv2.fillPoly(canvas, [np.round(pts + _SILHOUETTE_SIZE / 2).astype(np.int32)], 1)
+    return canvas.astype(bool)
+
+
+def _silhouette_distance(a, b):
+    """1 - IoU of two canonical silhouettes, best over the four mirror images (axis sign is arbitrary)."""
+    best = 0.0
+    for f in (b, b[:, ::-1], b[::-1, :], b[::-1, ::-1]):
+        union = np.count_nonzero(a | f)
+        if union:
+            best = max(best, np.count_nonzero(a & f) / union)
+    return 1.0 - best
+
+
 def _precompute_matchshape_matrix(contours):
+    # shape distance in [0, 1], independent of position, rotation and size.
+    # Replaces cv2.matchShapes (I1), whose values exploded for elongated objects (0.5 ... 65 for the same item).
     n = len(contours)
     mat = np.full((n, n), np.nan, dtype=np.float32)
+    silhouettes = [_canonical_silhouette(c) if c is not None else None for c in contours]
 
     for i in range(n):
         mat[i, i] = 0.0
-        if contours[i] is None:
+        if silhouettes[i] is None:
             continue
         for j in range(i + 1, n):
-            if contours[j] is None:
+            if silhouettes[j] is None:
                 continue
-            d = float(cv2.matchShapes(contours[i], contours[j], cv2.CONTOURS_MATCH_I1, 0.0))
+            d = _silhouette_distance(silhouettes[i], silhouettes[j])
             mat[i, j] = d
             mat[j, i] = d
 

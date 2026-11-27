@@ -71,13 +71,11 @@ def _should_reject(
     if strong_touch:
         return False
 
-    shape_reject = (
-        (shape_bad or sz_bad) and (
-            texture_bad or color_bad or highlight_bad
-        )
-    )
+    visual_bad = texture_bad or color_bad or highlight_bad
 
-    return shape_reject or sz_bad
+    # one cue alone is not enough (SAM masks vary in size, objects are partly covered):
+    # reject only if size or shape is off AND a second cue agrees
+    return (sz_bad and (shape_bad or visual_bad)) or (shape_bad and visual_bad)
 
 def _compute_visual_outliers(i, idxk, objs, config):
     if len(idxk) < config.min_group_size_stats:

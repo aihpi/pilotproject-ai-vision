@@ -1364,7 +1364,7 @@ with gr.Blocks() as demo:
                     )
                     gr.Markdown("")
                     shape_tolerance = gr.Slider(
-                        0, 2, value=UI_DEFAULTS["shape_tolerance"],
+                        0, 1, value=UI_DEFAULTS["shape_tolerance"],
                         show_label=False,
                         info="Shape Tolerance",
                         elem_classes=["param-slider"]
