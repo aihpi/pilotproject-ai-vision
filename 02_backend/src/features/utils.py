@@ -7,6 +7,8 @@ def mask_fill_ratio(obj, mask):
     mask_area = int(np.count_nonzero(mask))
     contour = obj.get("contour")
     if contour is not None:
+        # same piece for area and rectangle, so fragmented masks cannot exceed 1
+        mask_area = cv2.contourArea(contour)
         (_, _), (w, h), _ = cv2.minAreaRect(contour)
         rect_area = w * h
     else:

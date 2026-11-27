@@ -170,8 +170,12 @@ Gates passieren — sofern aktiv:
 
 - **`axis_gate`** — Größen-Abweichung vom Gruppen-Prototyp darf eine Schwelle
   nicht überschreiten
-- **`matchshape_gate`** — Form-Distanz (OpenCV `matchShapes`) zum Gruppen-Median
-  darf eine Schwelle nicht überschreiten
+- **`matchshape_gate`** — Form-Distanz zum Gruppen-Median darf eine Schwelle
+  nicht überschreiten. Die Distanz ist 1 − IoU der beiden Silhouetten, nachdem
+  sie an ihrer Hauptachse ausgerichtet und auf gleiche Fläche skaliert wurden
+  (bestes Ergebnis über Spiegelungen und Drehungen). Sie liegt in [0, 1] und ist
+  unabhängig von Lage, Drehung und Größe. Sie ersetzt OpenCV `matchShapes`,
+  dessen Werte unbeschränkt waren.
 
 Sind die Gates deaktiviert, darf jedes Objekt jeder Gruppe beitreten —
 Filterung passiert dann nur noch im Reject.

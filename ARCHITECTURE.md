@@ -131,7 +131,7 @@ Afterwards the prototypes of each group (median or mean of the currently assigne
 Before an object is assigned to a group at all, it has to pass two hard gates — when active:
 
 - **`axis_gate`** — size deviation from the group prototype must not exceed a threshold
-- **`matchshape_gate`** — shape distance (OpenCV `matchShapes`) to the group median must not exceed a threshold
+- **`matchshape_gate`** — shape distance to the group median must not exceed a threshold. The distance is 1 − IoU of the two silhouettes after aligning them on their main axis and scaling them to equal area (best over mirror images and turns), so it lies in [0, 1] and ignores position, rotation and size. It replaced OpenCV `matchShapes`, whose values were unbounded.
 
 When the gates are disabled, every object may join any group — filtering then happens only via reject.
 

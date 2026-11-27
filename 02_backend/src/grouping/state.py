@@ -199,7 +199,7 @@ def _precompute_dpos(objs, qrs, DT, W, H, config):
 
     return mat
 
-_SILHOUETTE_SIZE = 64
+_SILHOUETTE_SIZE = 96  # scale 0.22 below fits objects up to ~20:1 (long pens) without clipping
 
 
 def _canonical_silhouette(contour):
@@ -212,16 +212,30 @@ def _canonical_silhouette(contour):
     _, vecs = np.linalg.eigh(cov)
     rot = vecs[:, ::-1].T  # rows: main axis, minor axis
     pts = (contour.reshape(-1, 2).astype(np.float64) - (cx, cy)) @ rot.T
-    pts *= (_SILHOUETTE_SIZE * 0.3) / np.sqrt(m["m00"])  # equal area for every object
+    pts *= (_SILHOUETTE_SIZE * 0.22) / np.sqrt(m["m00"])  # equal area for every object
     canvas = np.zeros((_SILHOUETTE_SIZE, _SILHOUETTE_SIZE), np.uint8)
-    cv2.fillPoly(canvas, [np.round(pts + _SILHOUETTE_SIZE / 2).astype(np.int32)], 1)
+    # centre on the canvas' symmetry centre, so mirrored copies line up exactly
+    centre = (_SILHOUETTE_SIZE - 1) / 2
+    cv2.fillPoly(canvas, [np.round(pts + centre).astype(np.int32)], 1)
     return canvas.astype(bool)
 
 
 def _silhouette_distance(a, b):
-    """1 - IoU of two canonical silhouettes, best over the four mirror images (axis sign is arbitrary)."""
+    """1 - IoU of two canonical silhouettes, best over mirror images and turns in 15 deg steps
+    (the axis sign is arbitrary, and for round or square objects the main axis is too)."""
     best = 0.0
-    for f in (b, b[:, ::-1], b[::-1, :], b[::-1, ::-1]):
+    centre = ((_SILHOUETTE_SIZE - 1) / 2, (_SILHOUETTE_SIZE - 1) / 2)
+    b8 = b.astype(np.uint8)
+    turned = [b8] + [
+        cv2.warpAffine(b8, cv2.getRotationMatrix2D(centre, angle, 1.0), b8.shape[::-1], flags=cv2.INTER_NEAREST)
+        for angle in (15, 30, 45, 60, 75)
+    ]
+    variants = []
+    for t in turned:
+        t = t.astype(bool)
+        mirrors = (t, t[:, ::-1], t[::-1, :], t[::-1, ::-1])
+        variants += list(mirrors) + [np.rot90(v) for v in mirrors]
+    for f in variants:
         union = np.count_nonzero(a | f)
         if union:
             best = max(best, np.count_nonzero(a & f) / union)
