@@ -23,25 +23,19 @@ def nms(masks, scores, iou_th=0.85):
         if all(iou(m,k)<iou_th for k in keep): keep.append(m)
     return keep
 @torch.inference_mode()
-def sam3_masks(
+def sam3_raw(
     rgb,
-    #prompts=("foreground object", "machine", "wrappers","objectwith holes","item","thing with holes"),
     prompts=("machine parts",),
-    #prompts=("foreground object", "machine", "objects wrapped in layers","industry items in box","objectwith holes","item","thing"),
-    #prompts=("item", "foreground objects"),
-    score_th=0.3, #0.3
-    mask_th=0.4,#0.4
-    min_area_frac=0.0005,#300
-    max_area_frac=0.40,#0.3   # NEW: drop masks larger than this fraction of the image
-    max_box_frac=0.90, #0.9   # NEW: drop masks whose bbox spans too much of the image
-    nms_iou=0.85,#0.85
+    score_th=0.3,
+    mask_th=0.4,
     device="cpu",
 ):
+    """All SAM3 instance masks with their scores, before any size filter or NMS (cacheable)."""
     m, p = sam3_init(device=device)
     H, W = rgb.shape[:2]
     pil = Image.fromarray(rgb)
 
-    kept, kept_sc, dropped = [], [], []
+    raw = []
     for t in prompts:
         inputs = p(images=pil, text=t, return_tensors="pt").to(device)
         out = m(**inputs)
@@ -54,27 +48,65 @@ def sam3_masks(
 
         masks  = r["masks"].cpu().numpy().astype(bool)
         scores = r["scores"].cpu().numpy().astype(float)
+        raw.extend((mm, float(sc)) for mm, sc in zip(masks, scores))
+    return raw
 
-        for mm, sc in zip(masks, scores):
-            area = int(mm.sum())
-            if area < min_area_frac*H*W or area > int(max_area_frac * H * W):
-                dropped.append(mm)
-                continue
 
-            ys, xs = np.where(mm)
-            if len(xs) == 0:
-                dropped.append(mm)
-                continue
-            bw = int(xs.max() - xs.min() + 1)
-            bh = int(ys.max() - ys.min() + 1)
-            if bw > max_box_frac * W or bh > max_box_frac * H:
-                dropped.append(mm)
-                continue
+def filter_masks(
+    raw,
+    H,
+    W,
+    min_area_frac=0.0005,
+    max_area_frac=0.40,   # drop masks larger than this fraction of the image
+    max_box_frac=0.90,    # drop masks whose bbox spans too much of the image
+    nms_iou=0.85,
+):
+    """Size filter, then NMS on the remaining masks. H, W: size of the image SAM saw.
+    Returns kept masks, their scores, and the dropped masks."""
+    kept, kept_sc, dropped = [], [], []
+    for mm, sc in raw:
+        area = int(mm.sum())
+        if area < min_area_frac*H*W or area > int(max_area_frac * H * W):
+            dropped.append(mm)
+            continue
 
-            kept.append(mm)
-            kept_sc.append(float(sc))
+        ys, xs = np.where(mm)
+        if len(xs) == 0:
+            dropped.append(mm)
+            continue
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        if bw > max_box_frac * W or bh > max_box_frac * H:
+            dropped.append(mm)
+            continue
 
-    return nms(kept, kept_sc, iou_th=nms_iou), dropped
+        kept.append(mm)
+        kept_sc.append(float(sc))
+
+    order = sorted(range(len(kept)), key=lambda i: kept_sc[i], reverse=True)
+    out, out_sc = [], []
+    for i in order:
+        if all(iou(kept[i], k) < nms_iou for k in out):
+            out.append(kept[i])
+            out_sc.append(kept_sc[i])
+    return out, out_sc, dropped
+
+
+def sam3_masks(
+    rgb,
+    prompts=("machine parts",),
+    score_th=0.3,
+    mask_th=0.4,
+    min_area_frac=0.0005,
+    max_area_frac=0.40,
+    max_box_frac=0.90,
+    nms_iou=0.85,
+    device="cpu",
+):
+    H, W = rgb.shape[:2]
+    raw = sam3_raw(rgb, prompts=prompts, score_th=score_th, mask_th=mask_th, device=device)
+    kept, _, dropped = filter_masks(raw, H, W, min_area_frac, max_area_frac, max_box_frac, nms_iou)
+    return kept, dropped
 def hard_merge_overlaps(bgr, masks, overlap_th=0.80, color_far_th=22.0):
     if len(masks)<=1: return masks
     lab=cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)

@@ -25,10 +25,10 @@ UI_DEFAULTS = {
     "max_object_size":         preset.max_area_frac * 100,
     "size_tolerance":          preset.config.axis_gate,
     "shape_tolerance":         preset.config.matchshape_gate,
-    "size_influence":          int(round(preset.config.gamma)),
-    "shape_influence":         int(round(preset.config.beta)),
-    "qr_proximity_influence":  int(round(preset.config.alpha)),
-    "neighbor_influence":      int(round(preset.config.neighbor_weight)),
+    "size_influence":          float(preset.config.gamma),
+    "shape_influence":         float(preset.config.beta),
+    "qr_proximity_influence":  float(preset.config.alpha),
+    "neighbor_influence":      float(preset.config.neighbor_weight),
     "remove_outliers":         preset.config.enable_final_reject,
     "remove_unusual_size":     preset.config.enable_size_gate,
     "remove_unusual_shape":    preset.config.enable_matchshape_gate,
@@ -1383,30 +1383,36 @@ with gr.Blocks() as demo:
                         ("High Influence", 3),
                     ]
 
+                    def with_preset(value):
+                        # keep the exact config value selectable (e.g. beta 1.5), no rounding to a level
+                        if any(v == value for _, v in choices):
+                            return choices
+                        return sorted(choices + [(f"Preset ({value:g})", value)], key=lambda c: c[1])
+
                     with gr.Row():
                         size_influence = gr.Radio(
-                            choices=choices,
+                            choices=with_preset(UI_DEFAULTS["size_influence"]),
                             value=UI_DEFAULTS["size_influence"],
                             label="Size Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         shape_influence = gr.Radio(
-                            choices=choices,
+                            choices=with_preset(UI_DEFAULTS["shape_influence"]),
                             value=UI_DEFAULTS["shape_influence"],
                             label="Shape Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         qr_proximity_influence = gr.Radio(
-                            choices=choices,
+                            choices=with_preset(UI_DEFAULTS["qr_proximity_influence"]),
                             value=UI_DEFAULTS["qr_proximity_influence"],
                             label="QR Proximity Influence",
                             elem_classes=["param-slider", "influence-radio"]
                         )
 
                         neighbor_influence = gr.Radio(
-                            choices=choices,
+                            choices=with_preset(UI_DEFAULTS["neighbor_influence"]),
                             value=UI_DEFAULTS["neighbor_influence"],
                             label="Neighborhood Influence",
                             elem_classes=["param-slider", "influence-radio"]

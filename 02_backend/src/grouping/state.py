@@ -242,6 +242,22 @@ def _silhouette_distance(a, b):
     return 1.0 - best
 
 
+_SHAPE_CACHE = {}  # tuning re-groups the same objects many times; the shape matrix only depends on contours
+
+
+def _cached_matchshape_matrix(contours):
+    key = tuple(id(c) for c in contours)
+    hit = _SHAPE_CACHE.get(key)
+    # keep references to the contours so their ids cannot be reused while cached
+    if hit is not None and all(a is b for a, b in zip(hit[0], contours)):
+        return hit[1]
+    mat = _precompute_matchshape_matrix(contours)
+    if len(_SHAPE_CACHE) > 512:
+        _SHAPE_CACHE.clear()
+    _SHAPE_CACHE[key] = (list(contours), mat)
+    return mat
+
+
 def _precompute_matchshape_matrix(contours):
     # shape distance in [0, 1], independent of position, rotation and size.
     # Replaces cv2.matchShapes (I1), whose values exploded for elongated objects (0.5 ... 65 for the same item).
@@ -301,7 +317,7 @@ def _extract_features(
         touch_margin=int(config.touch_margin),
     )
 
-    matchshape_mat = _precompute_matchshape_matrix(CNT)
+    matchshape_mat = _cached_matchshape_matrix(CNT)
 
     return SH, SZ, DT, CNT, MASKS, masks_u8, dilated_masks_u8, matchshape_mat
 

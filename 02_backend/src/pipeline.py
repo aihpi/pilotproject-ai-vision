@@ -5,7 +5,7 @@ import numpy as np
 
 from config import GroupingConfig, BarcodeConfig, QrConfig, DEFAULT_PROMPTS, DEFAULT_CROP
 from detection import detect_codes
-from segmentation import sam3_masks, hard_merge_overlaps
+from segmentation import sam3_raw, filter_masks, hard_merge_overlaps
 from features import objects_from_masks
 from grouping import assign_to_qr_groups, touch_strength_to_group
 from visualization import draw_debug
@@ -132,7 +132,22 @@ def segment_image(
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
 ):
-    """Slow, config-independent part: QR/barcode detection and SAM masks (full-image coordinates)."""
+    """QR/barcode detection and size-filtered SAM masks (full-image coordinates)."""
+    raw = segment_raw(bgr, rgb, device=device, prompts=prompts, expected_qrs=expected_qrs,
+                      qr_config=qr_config, barcode_config=barcode_config)
+    return {"qrs": raw["qrs"], **select_masks(raw, min_area_frac, max_area_frac)}
+
+
+def segment_raw(
+    bgr,
+    rgb,
+    device="cpu",
+    prompts=DEFAULT_PROMPTS,
+    expected_qrs=None,
+    qr_config: Optional[QrConfig] = None,
+    barcode_config: Optional[BarcodeConfig] = None,
+):
+    """Slow, config-independent part: codes and ALL SAM masks with scores (cacheable)."""
     H, W = bgr.shape[:2]
 
     qrs = detect_codes(
@@ -145,27 +160,37 @@ def segment_image(
     # crop picture to the inventory box [TODO: make it optional]
     crop_box = _get_fixed_crop_box(W, H)
     rgb_crop = crop_image(rgb, crop_box)
-    # cv2.imwrite("debug_crop.png", cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2BGR))
 
-    # getting Sam masks kept= filtered masks(too big/small masks are out-> based on parameters)
-    kept, dropped = sam3_masks(
-        rgb_crop,
-        prompts=prompts,
-        device=device,
-        min_area_frac=min_area_frac,
-        max_area_frac=max_area_frac,
+    raw = sam3_raw(rgb_crop, prompts=prompts, device=device)
+    masks = _project_masks_to_full_image([m for m, _ in raw], bgr.shape, crop_box)
+    return {
+        "qrs": qrs,
+        "masks": masks,
+        "scores": [s for _, s in raw],
+        "crop_hw": rgb_crop.shape[:2],
+    }
+
+
+def select_masks(raw, min_area_frac, max_area_frac):
+    """Size filter + NMS, in the same order as before (fractions of the cropped image SAM saw)."""
+    Hc, Wc = raw["crop_hw"]
+    kept, scores, dropped = filter_masks(
+        list(zip(raw["masks"], raw["scores"])), Hc, Wc,
+        min_area_frac=min_area_frac, max_area_frac=max_area_frac,
     )
-    kept = _project_masks_to_full_image(kept, bgr.shape, crop_box)
-    dropped = _project_masks_to_full_image(dropped, bgr.shape, crop_box)
-    return {"qrs": qrs, "kept": kept, "dropped": dropped}
+    return {"kept": kept, "kept_scores": scores, "dropped": dropped}
 
 
 def group_objects(bgr, qrs, kept, config=None):
     """Fast, config-dependent part: merge masks, features, grouping to QR anchors, trust."""
-    H, W = bgr.shape[:2]
-
     config = config or GroupingConfig()
+    prepared = prepare_objects(bgr, qrs, kept, config)
+    return assign_objects(bgr.shape, qrs, prepared, config)
 
+
+def prepare_objects(bgr, qrs, kept, config):
+    """Masks -> objects with features. Depends on the config only through qr_carrier_counts,
+    qr_carrier_max_area_ratio and feature constants, so tuning can reuse it across trials."""
     # drop the QR carrier before merging, so a card merged with a touching object cannot take it along
     if not config.qr_carrier_counts:
         kept = drop_qr_carriers(kept, qrs, config.qr_carrier_max_area_ratio)
@@ -180,9 +205,14 @@ def group_objects(bgr, qrs, kept, config=None):
         config=config,
         include_distance_transform=True,
     )
+    return {"masks": masks, "objs": objs}
 
+
+def assign_objects(image_shape, qrs, prepared, config):
+    """Grouping to QR anchors, outlier rejection, trust."""
+    H, W = image_shape[:2]
+    masks, objs = prepared["masks"], prepared["objs"]
     masks_u8 = [o["mask"].astype(np.uint8) for o in objs]
-
 
     result = assign_to_qr_groups(objs, qrs, W, H, config=config)
     groups = result["groups"]

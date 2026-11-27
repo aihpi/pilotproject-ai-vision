@@ -31,8 +31,8 @@ SRC = Path(__file__).resolve().parent
 PROJECT_ROOT = SRC.parents[1]
 sys.path.insert(0, str(SRC))
 
-from config import BarcodeConfig, QrConfig, DEFAULT_PROMPTS  # noqa: E402
-from pipeline import load_image, segment_image, group_objects  # noqa: E402
+from config import BarcodeConfig, QrConfig, DEFAULT_PROMPTS, DEFAULT_CROP  # noqa: E402
+from pipeline import load_image, segment_raw, select_masks, group_objects  # noqa: E402
 
 WECHAT_DIR = PROJECT_ROOT / "04_models" / "wechat_qr"
 WECHAT_MODELS = {
@@ -80,34 +80,42 @@ def load_config(module_name, overrides):
     return preset, config
 
 
-def cached_segmentation(img_path, bgr, rgb, args, preset, cache_dir, expected_qrs=None):
+CACHE_VERSION = "raw-v1"  # bump when QR detection or SAM code changes
+
+
+def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=False, expected_qrs=None):
+    """Codes + ALL SAM masks with scores (before size filter and NMS), cached per image and settings."""
     key = hashlib.sha1(img_path.read_bytes())
-    # after changes to QR detection or SAM code, delete the cache folder
-    key.update(repr((args.prompts, preset.min_area_frac, preset.max_area_frac, args.device, args.barcode,
-                     expected_qrs)).encode())
-    path = cache_dir / f"{img_path.stem}_{key.hexdigest()[:12]}.pkl"
+    key.update(repr((CACHE_VERSION, tuple(prompts), device, barcode, expected_qrs, tuple(DEFAULT_CROP),
+                     sorted(WECHAT_MODELS.items()))).encode())
+    path = Path(cache_dir) / f"{img_path.stem}_{key.hexdigest()[:12]}.pkl"
     if path.exists():
         with open(path, "rb") as f:
             c = pickle.load(f)
         h, w = c["shape"]
-        unpack = lambda packed: [np.unpackbits(p)[:h * w].reshape(h, w).astype(bool) for p in packed]
-        return {"qrs": c["qrs"], "kept": unpack(c["kept"]), "dropped": unpack(c["dropped"])}
+        masks = [np.unpackbits(p)[:h * w].reshape(h, w).astype(bool) for p in c["masks"]]
+        return {"qrs": c["qrs"], "masks": masks, "scores": c["scores"], "crop_hw": c["crop_hw"]}
 
-    seg = segment_image(
+    if rgb is None:
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    raw = segment_raw(
         bgr, rgb,
-        device=args.device,
-        prompts=args.prompts,
-        min_area_frac=preset.min_area_frac,
-        max_area_frac=preset.max_area_frac,
+        device=device,
+        prompts=tuple(prompts),
         expected_qrs=expected_qrs,
         qr_config=QrConfig(enabled=True, wechat_models=WECHAT_MODELS),
-        barcode_config=BarcodeConfig(enabled=args.barcode),
+        barcode_config=BarcodeConfig(enabled=barcode),
     )
     with open(path, "wb") as f:
-        pickle.dump({"shape": bgr.shape[:2], "qrs": seg["qrs"],
-                     "kept": [np.packbits(m) for m in seg["kept"]],
-                     "dropped": [np.packbits(m) for m in seg["dropped"]]}, f)
-    return seg
+        pickle.dump({"shape": bgr.shape[:2], "qrs": raw["qrs"], "scores": raw["scores"],
+                     "crop_hw": raw["crop_hw"], "masks": [np.packbits(m) for m in raw["masks"]]}, f)
+    return raw
+
+
+def cached_segmentation(img_path, bgr, rgb, args, preset, cache_dir, expected_qrs=None):
+    """Same result as pipeline.segment_image, from the raw cache."""
+    raw = cached_raw(img_path, bgr, rgb, cache_dir, args.prompts, args.device, args.barcode, expected_qrs)
+    return {"qrs": raw["qrs"], **select_masks(raw, preset.min_area_frac, preset.max_area_frac)}
 
 
 def owner(masks, x, y, tol=12):
