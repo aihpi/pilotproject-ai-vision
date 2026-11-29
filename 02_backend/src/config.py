@@ -32,6 +32,9 @@ class GroupingConfig:
     # "memory":     "appearance" + material memory (reference objects per material from earlier images)
     assign_mode: str = "iterative"
     cluster_seed: int = 0
+    # setup rule for "appearance"/"memory": every code has at least one object (no empty locations).
+    # Off by default: in a real stock an empty location (count 0) is a valid and important result.
+    min_one_per_code: bool = False
     memory_min_refs: int = 5      # references a material needs before the memory is used for it
     memory_lambda: float = 1.0    # weight of proximity vs. appearance when the memory decides
     memory_margin: float = 0.2    # the memory overrides the colour clustering only if clearly better

@@ -44,6 +44,13 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
         groups[ks[int(np.argmin(dist[i, ks]))]]["items"].append(objs[i])
 
     if K == 1 or len(objs) <= K:
+        if K > 1 and config.min_one_per_code:
+            # setup rule: every code has at least one object -> one object per material, chosen jointly
+            # so that the total distance is smallest (instead of each object taking its nearest code)
+            rows, cols = linear_sum_assignment(dist_m)
+            for i, m in zip(rows, cols):
+                add(i, m)
+            return {"groups": groups, "rejected": []}
         for i in range(len(objs)):
             add(i, int(np.argmin(dist_m[i])))
         return {"groups": groups, "rejected": []}
