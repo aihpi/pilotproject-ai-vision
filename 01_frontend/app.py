@@ -15,9 +15,37 @@ with open(LOGO_PATH, "rb") as f:
     LOGO_BASE64 = base64.b64encode(f.read()).decode()
 
 
+import dataclasses
+
 from pipeline import process_image, load_image
 from config import GroupingConfig, BarcodeConfig, QrConfig
+from grouping.memory import MaterialMemory
 import config_default as preset
+
+# material memory (assign_mode "memory"): persisted per preset, outside git (.memory/)
+MEMORY_PATH = Path(getattr(preset, "memory_path", PROJECT_ROOT / ".memory" / f"{preset.__name__}.json"))
+MEMORY = MaterialMemory.load(MEMORY_PATH)
+
+
+def memory_status():
+    if preset.config.assign_mode != "memory":
+        return "Material memory is off (assign_mode is not \"memory\")."
+    if not MEMORY.refs:
+        return "Material memory: empty — it learns from every analysed image."
+    rows = [f"{t.split(';')[0].replace('Name: ', '')}: {len(r)}" for t, r in sorted(MEMORY.refs.items()) if r]
+    return "Material memory (references per material): " + ", ".join(rows)
+
+
+def reset_memory():
+    MEMORY.reset()
+    MEMORY.save(MEMORY_PATH)
+    return memory_status()
+
+
+def forget_last_image():
+    MEMORY.forget_last()
+    MEMORY.save(MEMORY_PATH)
+    return memory_status()
 
 
 UI_DEFAULTS = {
@@ -89,7 +117,8 @@ def build_config(
     remove_reflections,
     qr_carrier_counts=True,
 ):
-    return GroupingConfig(
+    return dataclasses.replace(
+        preset.config,
         alpha=float(qr_proximity_influence),
         beta=float(shape_influence),
         gamma=float(size_influence),
@@ -101,7 +130,7 @@ def build_config(
         enable_matchshape_gate=bool(remove_unusual_shape),
         use_texture_reject=bool(remove_unusual_texture),
         use_highlight_reject=bool(remove_reflections),
-        color_weight=0.35 if remove_unusual_color else 0.0,
+        color_weight=(preset.config.color_weight or 0.35) if remove_unusual_color else 0.0,
         qr_carrier_counts=bool(qr_carrier_counts),
     )
 
@@ -145,8 +174,16 @@ def analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop):
     return reasons
 
 
-def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True, group_trust=None):
+def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True, group_trust=None,
+                       needs_check=None):
     group_trust = group_trust or {}
+    needs_check = needs_check or set()
+
+    def _check_line(key):
+        if key not in needs_check:
+            return ""
+        return ("<div style='margin-top:6px; font-weight:700;'>⚠ Please check: objects here were split from one "
+                "mask (touching or overlapping) — the count may be off.</div>")
 
     # Trust color logic
     if trust_score > 0.75:
@@ -213,7 +250,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                 </div>
                 <div>Expected Count: <b>{total_expected}</b></div>
                 <div>Actual Count: <b>{total_detected}</b></div>
-                {_trust_line(group_trust.get("[Objektnummer]"))}
+                {_trust_line(group_trust.get("[Objektnummer]"))}{_check_line("[Objektnummer]")}
                 {diff_text}
                 <div style="margin-top: 10px; font-weight: 700; color: {border};">
                     {status}
@@ -235,7 +272,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     No QR code detected
                 </div>
                 <div>Detected Count: <b>{total_detected}</b></div>
-                {_trust_line(group_trust.get("[Objektnummer]"))}
+                {_trust_line(group_trust.get("[Objektnummer]"))}{_check_line("[Objektnummer]")}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -260,7 +297,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     Materialnummer: {qr}
                 </div>
                 <div>Detected Count: <b>{ist}</b></div>
-                {_trust_line(group_trust.get(qr))}
+                {_trust_line(group_trust.get(qr))}{_check_line(qr)}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -306,7 +343,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
             </div>
             <div>Expected Count: <b>{soll}</b></div>
             <div>Actual Count: <b>{ist}</b></div>
-            {_trust_line(group_trust.get(qr))}
+            {_trust_line(group_trust.get(qr))}{_check_line(qr)}
             {diff_text}
             <div style="margin-top: 10px; font-weight: 700; color: {border};">
                 {status}
@@ -496,9 +533,11 @@ def run_pipeline(
         max_area_frac=max_object_size / 100.0,
         qr_config=qr_config,
         barcode_config=barcode_config,
+        memory=MEMORY if config.assign_mode == "memory" else None,
     )
-
-
+    if config.assign_mode == "memory":
+        MEMORY.learn(groups)
+        MEMORY.save(MEMORY_PATH)
 
     got = {}
     trust_sum = {}
@@ -512,6 +551,7 @@ def run_pipeline(
         trust_count[key] = trust_count.get(key, 0) + 1
 
     group_trust = {k: trust_sum[k] / trust_count[k] for k in trust_sum}
+    needs_check = {((g.get("qr") or {}).get("text") or "[Objektnummer]") for g in groups if g.get("needs_check")}
 
     if csv_file is not None:
         expected_data = load_expected(csv_file, mapping)
@@ -520,7 +560,8 @@ def run_pipeline(
 
     expected_groups = expected_data.get(filename, {})
     failure_reasons = analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop)
-    result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0), group_trust=group_trust)
+    result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0),
+                                     group_trust=group_trust, needs_check=needs_check)
 
     dbg_rgb = cv2.cvtColor(dbg, cv2.COLOR_BGR2RGB)
     return dbg_rgb, result_html
@@ -1315,6 +1356,13 @@ with gr.Blocks() as demo:
                 gr.Markdown(" ") 
                 gr.Markdown(" ") 
                 gr.Markdown("#### Adjust Parameters")
+                with gr.Accordion("Material Memory", open=False):
+                    memory_info = gr.Markdown(memory_status())
+                    with gr.Row():
+                        forget_btn = gr.Button("↶ Forget last image")
+                        reset_memory_btn = gr.Button("Reset memory")
+                    forget_btn.click(fn=forget_last_image, outputs=memory_info)
+                    reset_memory_btn.click(fn=reset_memory, outputs=memory_info)
                 with gr.Accordion("Anchor Types", open=False):
                     use_qr_anchor = gr.Checkbox(
                         label="QR Codes",
@@ -1534,7 +1582,7 @@ with gr.Blocks() as demo:
             qr_carrier_counts,
         ],
         outputs=[output_image, output_html],
-    )
+    ).then(fn=memory_status, outputs=memory_info)
 
 
     clear_btn.click(

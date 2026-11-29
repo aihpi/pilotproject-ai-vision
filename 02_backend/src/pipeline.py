@@ -104,6 +104,7 @@ def process_image(
     expected_qrs=None,
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
+    memory=None,
 ):
     seg = segment_image(
         bgr,
@@ -116,7 +117,7 @@ def process_image(
         qr_config=qr_config,
         barcode_config=barcode_config,
     )
-    res = group_objects(bgr, seg["qrs"], seg["kept"], config=config)
+    res = group_objects(bgr, seg["qrs"], seg["kept"], config=config, memory=memory)
 
     dbg = draw_debug(bgr, res["groups"], rejected=res["rejected"])
     return (dbg, res["groups"], res["rejected"], len(seg["qrs"]), len(res["masks"]),

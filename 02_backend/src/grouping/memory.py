@@ -85,7 +85,11 @@ class MaterialMemory:
         data = {"version": MEMORY_VERSION, "size": self.size, "silhouette": _SILHOUETTE_SIZE, "materials": {
             t: [{"lab": lab.tolist(), "sil": np.packbits(s).tolist()} for lab, s in refs]
             for t, refs in self.refs.items()}}
-        Path(path).write_text(json.dumps(data), encoding="utf-8")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)  # atomic: a crash never leaves a half-written memory file
 
     @classmethod
     def load(cls, path, size=60):

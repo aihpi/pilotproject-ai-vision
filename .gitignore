@@ -202,3 +202,5 @@ cython_debug/
 03_tests/outputs
 # evaluate.py cache (SAM masks per dataset)
 .eval_cache/
+# material memory of the app (per preset)
+.memory/
