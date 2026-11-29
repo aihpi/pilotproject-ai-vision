@@ -171,30 +171,52 @@ def resolve_containment(masks, contain_th=0.80, occluders=(), min_child_frac=0.1
     alive = [True] * n
     ambiguous = [False] * n
     kernel = np.ones((2 * touch_px + 1, 2 * touch_px + 1), np.uint8)
-    other_union = np.zeros_like(masks[0])
-    for o in occluders:
-        other_union |= o.astype(bool)
+    occluders = [o.astype(bool) for o in occluders]
 
     for p in sorted(range(n), key=lambda i: area[i]):  # bottom-up
         kids = [c for c in range(n) if parent[c] == p and alive[c]]
         if not kids:
             continue
         # greedy set of mutually disjoint, substantial children, largest first
+        # children already decided as separate objects at a lower level count regardless of size:
+        # a mask around confirmed separate objects is a container
         chosen = []
-        for c in sorted(kids, key=lambda i: -area[i]):
-            if area[c] < min_child_frac * area[p]:
+        for c in sorted(kids, key=lambda i: (not ambiguous[i], -area[i])):
+            if area[c] < min_child_frac * area[p] and not ambiguous[c]:
                 continue
             if all(np.count_nonzero(masks[c] & masks[d]) < 0.2 * min(area[c], area[d]) for d in chosen):
                 chosen.append(c)
 
         several = len(chosen) >= 2
-        if several and _occluded_gap(masks, chosen, p, other_union, kernel):
-            several = False
+        if several:
+            # masks that contain the parent (tray, box, table) cannot be the object lying on top
+            outside = np.zeros_like(masks[p])
+            for o in occluders:
+                if np.count_nonzero(o & masks[p]) < contain_th * area[p]:
+                    outside |= o
+            if _occluded_gap(masks, chosen, p, outside, kernel):
+                several = False
 
         if several:
             alive[p] = False
             for c in chosen:
                 ambiguous[c] = True
+                parent[c] = parent[p]  # the next mask up still has to decide about them
+            # leftover children: a small piece of a chosen child joins it; anything else (a separate
+            # small mask, or a substantial mask overlapping a chosen one = overlapping objects) stays
+            # an object of its own, flagged like the others
+            for c in kids:
+                if c in chosen:
+                    continue
+                target = max(chosen, key=lambda d: np.count_nonzero(masks[c] & masks[d]))
+                small = area[c] < min_child_frac * area[p]
+                # a piece lies mostly inside the chosen child; touching by a few pixels is a neighbour
+                if small and np.count_nonzero(masks[c] & masks[target]) >= 0.5 * area[c]:
+                    masks[target] = masks[target] | masks[c]
+                    alive[c] = False
+                else:
+                    ambiguous[c] = True
+                    parent[c] = parent[p]
         else:
             for c in kids:
                 masks[p] = masks[p] | masks[c]
@@ -208,7 +230,8 @@ def resolve_containment(masks, contain_th=0.80, occluders=(), min_child_frac=0.1
 
 def _occluded_gap(masks, chosen, parent, other_union, kernel):
     """True if the children do not touch each other and the gap between them is mostly covered
-    by a mask that is not part of this family (an object lying on top)."""
+    by a mask that is not part of this family (an object lying on top). Gap pixels that the parent
+    itself covers do not count, so this needs a parent mask with a hole where the occluder lies."""
     for i, a in enumerate(chosen):
         grown = cv2.dilate(masks[a].astype(np.uint8), kernel) > 0
         if any(np.count_nonzero(grown & masks[b]) for b in chosen[i + 1:]):

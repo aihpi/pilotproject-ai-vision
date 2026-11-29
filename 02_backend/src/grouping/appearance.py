@@ -27,27 +27,41 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
 
     # normalised distance object -> code (same measure as the iterative assignment)
     dist = np.array([[_dpos(0, q, [o["dist_tf"]], W, H, config) for q in qrs] for o in objs])
-    K = len(qrs)
+
+    # one material per code text: several codes with the same text share one cluster
+    texts = []
+    for q in qrs:
+        t = q.get("text") or id(q)
+        if t not in texts:
+            texts.append(t)
+    codes_of = [[k for k, q in enumerate(qrs) if (q.get("text") or id(q)) == t] for t in texts]
+    # distance object -> material = distance to its nearest code of that material
+    dist_m = np.stack([dist[:, ks].min(axis=1) for ks in codes_of], axis=1)
+    K = len(texts)
+
+    def add(i, m):
+        ks = codes_of[m]
+        groups[ks[int(np.argmin(dist[i, ks]))]]["items"].append(objs[i])
 
     if K == 1 or len(objs) <= K:
-        for i, o in enumerate(objs):
-            groups[int(np.argmin(dist[i]))]["items"].append(o)
+        for i in range(len(objs)):
+            add(i, int(np.argmin(dist_m[i])))
         return {"groups": groups, "rejected": []}
 
     X = np.stack([o["lab"] / _LAB_SCALE for o in objs])
     labels = _kmeans(X, K, seed=config.cluster_seed)
 
-    # cluster -> code: minimise the mean distance of the cluster members to the code
+    # cluster -> material: minimise the mean distance of the cluster members to the material's codes
     cost = np.full((K, K), 1e6)
     for c in range(K):
         members = labels == c
         if members.any():
-            cost[c] = dist[members].mean(axis=0)
+            cost[c] = dist_m[members].mean(axis=0)
     rows, cols = linear_sum_assignment(cost)
-    cluster_to_code = dict(zip(rows, cols))
+    cluster_to_material = dict(zip(rows, cols))
 
-    for o, c in zip(objs, labels):
-        groups[cluster_to_code[c]]["items"].append(o)
+    for i, c in enumerate(labels):
+        add(i, cluster_to_material[c])
     return {"groups": groups, "rejected": []}
 
 

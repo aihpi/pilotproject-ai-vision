@@ -223,7 +223,8 @@ def assign_objects(image_shape, qrs, prepared, config):
     """Grouping to QR anchors, outlier rejection, trust."""
     H, W = image_shape[:2]
     masks, objs = prepared["masks"], prepared["objs"]
-    masks_u8 = [o["mask"].astype(np.uint8) for o in objs]
+    # indexed by mask index = o["id"] (objects skip empty masks, so object order can differ)
+    masks_u8 = [m.astype(np.uint8) for m in masks]
 
     if config.assign_mode == "appearance":
         result = assign_by_appearance(objs, qrs, W, H, config)
