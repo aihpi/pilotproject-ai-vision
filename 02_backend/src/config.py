@@ -29,8 +29,11 @@ class GroupingConfig:
     # "iterative":  start at the nearest code, refine with size/shape prototypes, cue-based rejection
     # "appearance": cluster objects by colour (one cluster per code), then match clusters to codes by
     #               proximity; no rejection
+    # "memory":     "appearance" + material memory (reference objects per material from earlier images)
     assign_mode: str = "iterative"
     cluster_seed: int = 0
+    memory_min_refs: int = 3      # references a material needs before the memory is used for it
+    memory_lambda: float = 1.0    # weight of proximity vs. appearance when the memory decides
 
     # --- overlapping SAM masks ---
     # "union": join every pair where the smaller mask lies >= contain_th inside the other, transitively

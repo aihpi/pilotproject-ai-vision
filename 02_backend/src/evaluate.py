@@ -32,7 +32,8 @@ PROJECT_ROOT = SRC.parents[1]
 sys.path.insert(0, str(SRC))
 
 from config import BarcodeConfig, QrConfig, DEFAULT_PROMPTS, DEFAULT_CROP  # noqa: E402
-from pipeline import load_image, segment_raw, select_masks, group_objects  # noqa: E402
+from pipeline import load_image, segment_raw, select_masks, prepare_objects, assign_objects  # noqa: E402
+from grouping.memory import MaterialMemory  # noqa: E402
 
 WECHAT_DIR = PROJECT_ROOT / "04_models" / "wechat_qr"
 WECHAT_MODELS = {
@@ -190,6 +191,9 @@ def main():
     ap.add_argument("--expected-qrs", action="store_true",
                     help="pass the CSV anchors to the QR decoder (as tuning.py and the tests do; the app does not)")
     ap.add_argument("--cache", help="cache folder (default <dir>/.eval_cache)")
+    ap.add_argument("--memory", choices=["loo", "sequential"], default="loo",
+                    help="assign_mode=memory: build it from all other images (loo) or only from the "
+                         "images before, in file (= capture) order, like the app (sequential)")
     ap.add_argument("-v", "--verbose", action="store_true", help="per image details")
     args = ap.parse_args()
     args.prompts = tuple(p.strip() for p in args.prompts.split(",") if p.strip())
@@ -213,6 +217,8 @@ def main():
     outcomes, fps = Counter(), Counter()
     per_anchor_points = defaultdict(Counter)
     missing = []
+
+    images = []
     for fn in sorted(expected):
         img_path = data / fn
         if not img_path.exists():
@@ -221,7 +227,23 @@ def main():
         bgr, rgb = load_image(str(img_path))
         exp_qrs = sorted(expected[fn]) if args.expected_qrs else None
         seg = cached_segmentation(img_path, bgr, rgb, args, preset, cache_dir, exp_qrs)
-        res = group_objects(bgr, seg["qrs"], seg["kept"], config=config)
+        images.append((fn, bgr.shape, seg, prepare_objects(bgr, seg["qrs"], seg["kept"], config)))
+
+    memories = [None] * len(images)
+    if config.assign_mode == "memory":
+        # memory from the pipeline's own colour-clustering result of OTHER images (no labels used)
+        first = dataclasses.replace(config, assign_mode="appearance")
+        entries = [MaterialMemory.entries(assign_objects(shape, seg["qrs"], prep, first)["groups"])
+                   for _, shape, seg, prep in images]
+        for i in range(len(images)):
+            mem = MaterialMemory()
+            others = range(i) if args.memory == "sequential" else [j for j in range(len(images)) if j != i]
+            for j in others:
+                mem.add_entries(entries[j])
+            memories[i] = mem
+
+    for (fn, shape, seg, prep), mem in zip(images, memories):
+        res = assign_objects(shape, seg["qrs"], prep, config, mem)
 
         got = Counter()
         for g in res["groups"]:

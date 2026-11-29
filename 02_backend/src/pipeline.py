@@ -9,6 +9,7 @@ from segmentation import sam3_raw, filter_masks, hard_merge_overlaps, resolve_co
 from features import objects_from_masks
 from grouping import assign_to_qr_groups, touch_strength_to_group
 from grouping.appearance import assign_by_appearance
+from grouping.memory import assign_with_memory
 from visualization import draw_debug
 
 def load_image(path):
@@ -182,11 +183,11 @@ def select_masks(raw, min_area_frac, max_area_frac):
     return {"kept": kept, "kept_scores": scores, "dropped": dropped}
 
 
-def group_objects(bgr, qrs, kept, config=None):
+def group_objects(bgr, qrs, kept, config=None, memory=None):
     """Fast, config-dependent part: merge masks, features, grouping to QR anchors, trust."""
     config = config or GroupingConfig()
     prepared = prepare_objects(bgr, qrs, kept, config)
-    return assign_objects(bgr.shape, qrs, prepared, config)
+    return assign_objects(bgr.shape, qrs, prepared, config, memory)
 
 
 def prepare_objects(bgr, qrs, kept, config):
@@ -219,14 +220,16 @@ def prepare_objects(bgr, qrs, kept, config):
     return {"masks": masks, "objs": objs}
 
 
-def assign_objects(image_shape, qrs, prepared, config):
+def assign_objects(image_shape, qrs, prepared, config, memory=None):
     """Grouping to QR anchors, outlier rejection, trust."""
     H, W = image_shape[:2]
     masks, objs = prepared["masks"], prepared["objs"]
     # indexed by mask index = o["id"] (objects skip empty masks, so object order can differ)
     masks_u8 = [m.astype(np.uint8) for m in masks]
 
-    if config.assign_mode == "appearance":
+    if config.assign_mode == "memory":
+        result = assign_with_memory(objs, qrs, W, H, config, memory)
+    elif config.assign_mode == "appearance":
         result = assign_by_appearance(objs, qrs, W, H, config)
     else:
         result = assign_to_qr_groups(objs, qrs, W, H, config=config)
