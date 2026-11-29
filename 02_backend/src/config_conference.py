@@ -20,6 +20,8 @@ config = GroupingConfig(
     # colour clustering per code, then clusters matched to codes by proximity. The material memory
     # ("memory") gave no reliable gain in exact counts in fair tests (capture order, cross-day), so it is off.
     assign_mode="appearance",
+    # every QR code on the sheet has at least one object next to it
+    min_one_per_code=True,
 )
 
 min_area_frac = 0.0005
