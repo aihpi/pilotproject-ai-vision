@@ -27,8 +27,8 @@ _MAX_SIL_REFS = 40  # silhouette comparisons per material (cost)
 class MaterialMemory:
     def __init__(self, size=60):
         self.size = size
-        self.refs = defaultdict(lambda: deque(maxlen=self.size))  # text -> deque of (lab, silhouette)
-        self._last = []  # texts added by the last learn() call, for forget_last()
+        self.refs = defaultdict(lambda: deque(maxlen=size))  # text -> deque of (lab, silhouette)
+        self._undo = {}  # text -> copy of its references before the last learn(), for forget_last()
 
     def count(self, text):
         return len(self.refs.get(text, ()))
@@ -50,10 +50,13 @@ class MaterialMemory:
         return out
 
     def add_entries(self, entries):
-        self._last = []
+        # keep the previous state of every touched material: a full deque drops old entries on append,
+        # so popping the new ones would not bring those back
+        self._undo = {}
         for text, lab, sil in entries:
+            if text not in self._undo:
+                self._undo[text] = list(self.refs[text])
             self.refs[text].append((lab, sil))
-            self._last.append(text)
 
     def learn(self, groups):
         """Add confident objects of an analysed image (groups as returned by the pipeline)."""
@@ -61,19 +64,19 @@ class MaterialMemory:
 
     def forget_last(self):
         """Undo the last learn() call (e.g. when the user corrects that image)."""
-        for text in reversed(self._last):
-            if self.refs[text]:
-                self.refs[text].pop()
-        self._last = []
+        for text, before in self._undo.items():
+            self.refs[text] = deque(before, maxlen=self.size)
+        self._undo = {}
 
     def reset(self):
         self.refs.clear()
-        self._last = []
+        self._undo = {}
 
-    def cost(self, o, text):
+    def cost(self, o, text, sil=None):
         refs = self.refs[text]
         col = np.median([np.linalg.norm((o["lab"] - lab) / _LAB_SCALE) for lab, _ in refs]) / 3.0
-        sil = _canonical_silhouette(o["contour"]) if o.get("contour") is not None else None
+        if sil is None and o.get("contour") is not None:
+            sil = _canonical_silhouette(o["contour"])
         if sil is None:
             return float(col) + 1.0
         recent = list(refs)[-_MAX_SIL_REFS:]
@@ -97,7 +100,10 @@ class MaterialMemory:
         p = Path(path)
         if not p.exists():
             return mem
-        data = json.loads(p.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return mem  # unreadable file: start fresh rather than fail the app
         if data.get("version") != MEMORY_VERSION or data.get("silhouette") != _SILHOUETTE_SIZE:
             return mem  # incompatible file: start fresh
         n = _SILHOUETTE_SIZE * _SILHOUETTE_SIZE
@@ -135,7 +141,8 @@ def assign_with_memory(objs, qrs, W, H, config, memory):
             groups[k0]["items"].append(o)  # material without memory yet: keep the clustering result
             continue
         dist = {k: _dpos(0, q, [o["dist_tf"]], W, H, config) for k, q in enumerate(qrs)}
-        best_t = min(known, key=lambda t: memory.cost(o, t)
+        sil = _canonical_silhouette(o["contour"]) if o.get("contour") is not None else None
+        best_t = min(known, key=lambda t: memory.cost(o, t, sil)
                      + config.memory_lambda * min(dist[k] for k in codes_of[t]))
         best_k = min(codes_of[best_t], key=lambda k: dist[k])
         groups[best_k]["items"].append(o)
