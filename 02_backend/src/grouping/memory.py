@@ -6,10 +6,11 @@ material (colour and canonical silhouette) from confident results and uses them 
 
 Learning: only objects that are not flagged ambiguous and whose group does not need a check.
 Use (assign_mode "memory"): colour clustering first; then every object whose clustered material has
-references is reassigned to the material with the lowest
+references may move to the material with the lowest
     colour distance (median over refs, scaled Lab) / 3 + silhouette distance (median) + lambda x proximity
-among the materials in the image that have at least min_refs references. Objects of materials without
-enough references keep the clustering result.
+among the materials in the image that have at least min_refs references, but only if that cost beats
+the clustered material's cost by memory_margin. Objects of materials without enough references keep the
+clustering result.
 """
 import json
 from collections import defaultdict, deque
@@ -142,8 +143,13 @@ def assign_with_memory(objs, qrs, W, H, config, memory):
             continue
         dist = {k: _dpos(0, q, [o["dist_tf"]], W, H, config) for k, q in enumerate(qrs)}
         sil = _canonical_silhouette(o["contour"]) if o.get("contour") is not None else None
-        best_t = min(known, key=lambda t: memory.cost(o, t, sil)
-                     + config.memory_lambda * min(dist[k] for k in codes_of[t]))
-        best_k = min(codes_of[best_t], key=lambda k: dist[k])
-        groups[best_k]["items"].append(o)
+        cost = {t: memory.cost(o, t, sil) + config.memory_lambda * min(dist[k] for k in codes_of[t])
+                for t in known}
+        best_t = min(cost, key=cost.get)
+        # override the clustering only when the memory is clearly more convinced; with few or widely
+        # varying references (soft or multi-coloured items) the margin keeps the clustering result
+        if best_t != t0 and cost[best_t] + config.memory_margin < cost[t0]:
+            groups[min(codes_of[best_t], key=lambda k: dist[k])]["items"].append(o)
+        else:
+            groups[k0]["items"].append(o)
     return {"groups": groups, "rejected": base["rejected"]}
