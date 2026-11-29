@@ -32,8 +32,9 @@ class GroupingConfig:
     # "memory":     "appearance" + material memory (reference objects per material from earlier images)
     assign_mode: str = "iterative"
     cluster_seed: int = 0
-    memory_min_refs: int = 3      # references a material needs before the memory is used for it
+    memory_min_refs: int = 5      # references a material needs before the memory is used for it
     memory_lambda: float = 1.0    # weight of proximity vs. appearance when the memory decides
+    memory_margin: float = 0.2    # the memory overrides the colour clustering only if clearly better
 
     # --- overlapping SAM masks ---
     # "union": join every pair where the smaller mask lies >= contain_th inside the other, transitively
