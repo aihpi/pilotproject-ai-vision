@@ -17,9 +17,10 @@ config = GroupingConfig(
     qr_carrier_counts=False,
     # touching objects that SAM also outlines together are split; please-check flag
     merge_mode="tree",
-    # colour clustering per code, then clusters matched to codes by proximity. The material memory
-    # ("memory") gave no reliable gain in exact counts in fair tests (capture order, cross-day), so it is off.
-    assign_mode="appearance",
+    # colour clustering per code, matched to codes by proximity, plus the material memory (shape + colour
+    # from earlier captures, .memory/config_conference.json). With min_one_per_code it never made fair tests
+    # worse (capture order 42 -> 43 exact, wrong group 11 -> 2; cross-day equal or better).
+    assign_mode="memory",
     # every QR code on the sheet has at least one object next to it
     min_one_per_code=True,
 )
