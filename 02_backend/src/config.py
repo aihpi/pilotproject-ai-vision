@@ -25,6 +25,21 @@ class GroupingConfig:
     keep_anchor: bool = False
     enforce_unique_anchor: bool = True
 
+    # --- assignment of objects to codes ---
+    # "iterative":  start at the nearest code, refine with size/shape prototypes, cue-based rejection
+    # "appearance": cluster objects by colour (one cluster per code), then match clusters to codes by
+    #               proximity; no rejection
+    assign_mode: str = "iterative"
+    cluster_seed: int = 0
+
+    # --- overlapping SAM masks ---
+    # "union": join every pair where the smaller mask lies >= contain_th inside the other, transitively
+    #          (old behaviour; suits data where SAM splits objects into fragments)
+    # "tree":  decide per containing mask: >= 2 disjoint inner masks = several objects (flagged for a
+    #          check), unless the gap between them is covered by an object on top; else fragments -> join
+    merge_mode: str = "union"
+    contain_th: float = 0.80
+
     # --- QR carrier ---
     # False: the mask carrying the QR code (card, label) is not counted and never an anchor.
     qr_carrier_counts: bool = True

@@ -5,9 +5,10 @@ import numpy as np
 
 from config import GroupingConfig, BarcodeConfig, QrConfig, DEFAULT_PROMPTS, DEFAULT_CROP
 from detection import detect_codes
-from segmentation import sam3_raw, filter_masks, hard_merge_overlaps
+from segmentation import sam3_raw, filter_masks, hard_merge_overlaps, resolve_containment
 from features import objects_from_masks
 from grouping import assign_to_qr_groups, touch_strength_to_group
+from grouping.appearance import assign_by_appearance
 from visualization import draw_debug
 
 def load_image(path):
@@ -192,11 +193,19 @@ def prepare_objects(bgr, qrs, kept, config):
     """Masks -> objects with features. Depends on the config only through qr_carrier_counts,
     qr_carrier_max_area_ratio and feature constants, so tuning can reuse it across trials."""
     # drop the QR carrier before merging, so a card merged with a touching object cannot take it along
+    carriers = []
     if not config.qr_carrier_counts:
-        kept = drop_qr_carriers(kept, qrs, config.qr_carrier_max_area_ratio)
+        remaining = drop_qr_carriers(kept, qrs, config.qr_carrier_max_area_ratio)
+        carriers = [m for m in kept if not any(m is r for r in remaining)]
+        kept = remaining
 
-    # hard merge if mask are strongly overlapping
-    masks = hard_merge_overlaps(bgr, kept)
+    if config.merge_mode == "tree":
+        # every other mask (incl. a dropped QR card) can be the object lying on top of a split object
+        masks, ambiguous = resolve_containment(kept, config.contain_th, occluders=list(kept) + carriers)
+    else:
+        # hard merge if mask are strongly overlapping
+        masks = hard_merge_overlaps(bgr, kept, overlap_th=config.contain_th)
+        ambiguous = [False] * len(masks)
 
     # masks to objects
     objs = objects_from_masks(
@@ -205,6 +214,8 @@ def prepare_objects(bgr, qrs, kept, config):
         config=config,
         include_distance_transform=True,
     )
+    for o in objs:
+        o["ambiguous"] = ambiguous[o["id"]]
     return {"masks": masks, "objs": objs}
 
 
@@ -214,7 +225,10 @@ def assign_objects(image_shape, qrs, prepared, config):
     masks, objs = prepared["masks"], prepared["objs"]
     masks_u8 = [o["mask"].astype(np.uint8) for o in objs]
 
-    result = assign_to_qr_groups(objs, qrs, W, H, config=config)
+    if config.assign_mode == "appearance":
+        result = assign_by_appearance(objs, qrs, W, H, config)
+    else:
+        result = assign_to_qr_groups(objs, qrs, W, H, config=config)
     groups = result["groups"]
     rejected = result["rejected"]
 
@@ -225,6 +239,8 @@ def assign_objects(image_shape, qrs, prepared, config):
     # per-group trust attached to each group dict
     for g in groups:
         g["trust_score"] = _group_trust(g["items"], masks_u8)
+        # a "several objects" decision of the merge step that the image cannot confirm
+        g["needs_check"] = any(o.get("ambiguous", False) for o in g["items"])
 
     # overall trust = mean of per-group trusts
     if groups:

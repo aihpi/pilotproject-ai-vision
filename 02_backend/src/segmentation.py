@@ -136,3 +136,96 @@ def hard_merge_overlaps(bgr, masks, overlap_th=0.80, color_far_th=22.0):
     for i,m in enumerate(masks):
         r=f(i); out.setdefault(r, np.zeros_like(m,bool)); out[r]|=m
     return list(out.values())
+
+def resolve_containment(masks, contain_th=0.80, occluders=(), min_child_frac=0.10, touch_px=3):
+    """Containment tree instead of transitive union (merge_mode "tree").
+
+    A child lies in a parent if at least contain_th of the child is inside it; each child belongs to its
+    smallest parent; parents are decided bottom-up, so nested masks are handled level by level.
+    Per parent:
+      - >= 2 disjoint, substantial children (each >= min_child_frac of the parent) -> several objects:
+        keep the children, drop the parent. Exception (occlusion): the children do not touch and the gap
+        between them is mostly covered by another mask (e.g. a QR card on top) -> one occluded object.
+      - otherwise -> one object made of fragments: parent and children are joined (as the old union).
+    Returns (masks, ambiguous): ambiguous[i] is True where a "several objects" decision was made,
+    so the UI can ask for a check.
+    """
+    n = len(masks)
+    if n <= 1:
+        return list(masks), [False] * n
+    masks = [m.astype(bool) for m in masks]
+    area = np.array([int(m.sum()) for m in masks])
+
+    # smallest parent per child
+    parent = [-1] * n
+    for c in range(n):
+        best = -1
+        for p in range(n):
+            if p == c or area[p] <= area[c]:
+                continue
+            if np.count_nonzero(masks[c] & masks[p]) >= contain_th * area[c]:
+                if best < 0 or area[p] < area[best]:
+                    best = p
+        parent[c] = best
+
+    alive = [True] * n
+    ambiguous = [False] * n
+    kernel = np.ones((2 * touch_px + 1, 2 * touch_px + 1), np.uint8)
+    other_union = np.zeros_like(masks[0])
+    for o in occluders:
+        other_union |= o.astype(bool)
+
+    for p in sorted(range(n), key=lambda i: area[i]):  # bottom-up
+        kids = [c for c in range(n) if parent[c] == p and alive[c]]
+        if not kids:
+            continue
+        # greedy set of mutually disjoint, substantial children, largest first
+        chosen = []
+        for c in sorted(kids, key=lambda i: -area[i]):
+            if area[c] < min_child_frac * area[p]:
+                continue
+            if all(np.count_nonzero(masks[c] & masks[d]) < 0.2 * min(area[c], area[d]) for d in chosen):
+                chosen.append(c)
+
+        several = len(chosen) >= 2
+        if several and _occluded_gap(masks, chosen, p, other_union, kernel):
+            several = False
+
+        if several:
+            alive[p] = False
+            for c in chosen:
+                ambiguous[c] = True
+        else:
+            for c in kids:
+                masks[p] = masks[p] | masks[c]
+                alive[c] = False
+                ambiguous[p] = ambiguous[p] or ambiguous[c]
+
+    out = [m for m, a in zip(masks, alive) if a]
+    amb = [f for f, a in zip(ambiguous, alive) if a]
+    return out, amb
+
+
+def _occluded_gap(masks, chosen, parent, other_union, kernel):
+    """True if the children do not touch each other and the gap between them is mostly covered
+    by a mask that is not part of this family (an object lying on top)."""
+    for i, a in enumerate(chosen):
+        grown = cv2.dilate(masks[a].astype(np.uint8), kernel) > 0
+        if any(np.count_nonzero(grown & masks[b]) for b in chosen[i + 1:]):
+            return False  # children touch: no gap to explain
+    union = np.zeros_like(masks[parent])
+    for c in chosen:
+        union |= masks[c]
+    pts = cv2.findNonZero(union.astype(np.uint8))
+    if pts is None:
+        return False
+    hull = np.zeros(union.shape, np.uint8)
+    cv2.fillConvexPoly(hull, cv2.convexHull(pts), 1)
+    gap = (hull > 0) & ~union
+    if not gap.any():
+        return False
+    family = masks[parent].copy()
+    for c in chosen:
+        family |= masks[c]
+    occluder = other_union & ~family
+    return np.count_nonzero(gap & occluder) >= 0.5 * np.count_nonzero(gap)
