@@ -15,7 +15,8 @@ def _extract_shape_features(contour, config):
     hull = cv2.convexHull(contour)
     hull_area = float(cv2.contourArea(hull)) + config.eps
 
-    x, y, w, h = cv2.boundingRect(contour)
+    # rotated rectangle, so a diagonal object gets the same extent as an upright one
+    (_, _), (w, h), _ = cv2.minAreaRect(contour)
 
     extent = area / (float(w * h) + config.eps)
     solidity = area / hull_area

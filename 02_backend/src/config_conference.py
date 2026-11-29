@@ -13,6 +13,12 @@ config = GroupingConfig(
     use_texture_reject=True,
     use_highlight_reject=True,
     color_weight=0.35,
+    # conference setup: QR codes on separate cards that never count
+    qr_carrier_counts=False,
+    # touching objects that SAM also outlines together are split; please-check flag
+    merge_mode="tree",
+    # colour clustering per code + material memory learned from earlier captures (.memory/config_conference.json)
+    assign_mode="memory",
 )
 
 min_area_frac = 0.0005

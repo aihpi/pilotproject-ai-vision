@@ -131,7 +131,7 @@ Afterwards the prototypes of each group (median or mean of the currently assigne
 Before an object is assigned to a group at all, it has to pass two hard gates — when active:
 
 - **`axis_gate`** — size deviation from the group prototype must not exceed a threshold
-- **`matchshape_gate`** — shape distance (OpenCV `matchShapes`) to the group median must not exceed a threshold
+- **`matchshape_gate`** — shape distance to the group median must not exceed a threshold. The distance is 1 − IoU of the two silhouettes after aligning them on their main axis and scaling them to equal area (best over mirror images and turns), so it lies in [0, 1] and ignores position, rotation and size. It replaced OpenCV `matchShapes`, whose values were unbounded.
 
 When the gates are disabled, every object may join any group — filtering then happens only via reject.
 
@@ -407,45 +407,27 @@ Important flags (full list in `--help` and the [User Guide](USER_GUIDE.md#4-run_
 
 ## 11. Hyperparameter tuning — `tuning.py`
 
-[02_backend/src/tuning.py](02_backend/src/tuning.py) searches for a GroupingConfig that aligns the detected object counts with a ground-truth CSV. **Optuna** with the TPE sampler is used.
+[02_backend/src/tuning.py](02_backend/src/tuning.py) tunes a few GroupingConfig parameters against labelled images. **Optuna** with the TPE sampler is used.
 
 ### Workflow
 
-1. **Precompute**: SAM3 + QR detection is run once per image; the result (masks + QRs + crop) is stored as a pickle in `02_backend/test_data/.tuning_cache/`, keyed by MD5 of the image content. On a second run the SAM inference is skipped.
-2. **Optuna loop**: per trial, the TPE sampler suggests a parameter combination. From the full pipeline only the fast stages now run (filter → `objects_from_masks` → `assign_to_qr_groups`).
-3. **Scoring**: loss = sum `|expected − detected|` over all images × anchors. Images without a recognizable QR are skipped (they would contribute equally to every trial), logged separately in `skipped_no_qr`. `exact_match_count` is tracked per trial as a secondary metric.
-4. **Output**: best trial as `02_backend/src/config_tuned.py` (full `GroupingConfig` plus `min_area_frac` / `max_area_frac` as module-level variables) and all trials in `03_tests/outputs/tuning_results.json`.
-
-### Conditional sampling
-
-The search space is conditional in `full` mode: if e.g. `enable_size_gate=False` is selected for a trial, `axis_gate` and `axis_gate_touch` are not suggested at all for that trial — Optuna does not waste trials on inactive dimensions.
+1. **Same code path as the app**: per image, `pipeline.segment_raw` (QR detection + all SAM3 masks with scores) runs once and is cached by [evaluate.py](02_backend/src/evaluate.py) in `<dir>/.eval_cache/` (key: image content, prompts, device, barcode flag, crop, QR models, cache version). `select_masks` applies the size filter and NMS in the app's order, `prepare_objects` builds the objects once (it does not depend on the tuned parameters). Codes are decoded as in the app, without expected codes.
+2. **Optuna loop**: per trial only `assign_objects` runs (grouping, rejection). The base config is always the first trial.
+3. **Loss**: with a `points.csv` (one click per object): clicked objects not found in the right group + counted masks without a click; otherwise the absolute count error. Images without a detected code are skipped.
+4. **Cross-validation**: k folds (default 5); per fold tune on the others, score base vs tuned on the held-out images. Adopt only if better on every fold.
+5. **Output**: `config_tuned.py` = base preset + every differing value (tuned and `--set` overrides), losses and verdict in the docstring.
 
 ### Modes
 
-- **`--mode full`** (default) — ~30 tunable parameters, including all gate sub-thresholds and reject thresholds. Optuna needs ~30–50 warm-up trials; for meaningful convergence budget 300+ trials.
-- **`--mode web`** — 14 tunable parameters, identical to what `config_web.py` exposes (cost weights, gate thresholds, five reject booleans, `color_weight`, area fractions). Converges faster; useful for interactive iteration. Budget 140–280 trials.
-- **`--mode minimal`** — 7 tunable parameters only: `alpha`, `beta`, `gamma`, `axis_gate`, `matchshape_gate`, `min_area_frac`, `max_area_frac`. All five reject booleans (`enable_size_gate`, `enable_matchshape_gate`, `enable_final_reject`, `use_texture_reject`, `use_highlight_reject`) are pinned to True. Other GroupingConfig fields keep their defaults. Best starting point — converges reliably within 70–140 trials.
+- **`--mode minimal`** (default) — `axis_gate`, `matchshape_gate`, `color_weight`.
+- **`--mode web`** — minimal + `alpha`, `beta`, `gamma`, `neighbor_weight` and the five on/off switches.
+- **`--mode full`** — web + internal thresholds. Parameters without effect in the code are not searched.
 
-Rule of thumb for trial budget: at least **10–20 trials per tunable parameter**. With ~30 parameters in `full` mode and only 50–100 trials, TPE rarely gets past warm-up and best trials tend to appear by accident in the early random phase.
-
-### How many images to tune on
-
-Tune on a curated subset of 50–100 diverse, representative images, not the full raw dataset:
-
-- Images without a recognizable QR are auto-skipped (`skipped_no_qr`); they only inflate precompute time.
-- Physically unsolvable cases (severe occlusion, stacked objects) create a constant loss offset that no parameter change can defeat, weakening TPE's signal-to-noise ratio.
-
-After tuning, validate the resulting config on the full raw dataset via `pytest 03_tests/test_segment_objects.py`.
+Area fractions are not tuned; they come from the base preset.
 
 ### Using the tuned config
 
-`config_tuned.py` is a complete, importable preset. It is activated by a single import switch:
-
-```python
-import config_tuned as preset    # instead of config_default / config_web
-```
-
-Affected places: [inventory.py](02_backend/src/inventory.py#L15), [test_segment_objects.py](03_tests/test_segment_objects.py#L13), [app.py](01_frontend/app.py).
+`config_tuned.py` is an importable preset: `import config_tuned as preset` in [inventory.py](02_backend/src/inventory.py), [test_segment_objects.py](03_tests/test_segment_objects.py) or [app.py](01_frontend/app.py).
 
 ---
 

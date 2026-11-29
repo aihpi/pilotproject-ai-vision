@@ -200,3 +200,7 @@ cython_debug/
 04_models/wechat_qr/sr.caffemodel
 04_models/wechat_qr/sr.prototxt
 03_tests/outputs
+# evaluate.py cache (SAM masks per dataset)
+.eval_cache/
+# material memory of the app (per preset)
+.memory/

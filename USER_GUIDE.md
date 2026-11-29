@@ -134,52 +134,54 @@ print(result.to_json(indent=2))
 
 ## 6. `tuning.py` — Hyperparameter Tuning
 
-Use this when the default configuration gives you too many wrong counts. The script runs Optuna (TPE sampler) against a ground-truth CSV and writes the best configuration back as a Python file you can import.
+Use this when the default configuration gives you too many wrong counts. The script tunes a few `GroupingConfig` parameters with Optuna (TPE sampler) against labelled images and writes them as a Python file you can import. It uses exactly the app's code path and shares its cache with `evaluate.py` (below).
 
 ### Standard call
 
 ```bash
-python 02_backend/src/tuning.py \
-    --csv path/to/ground_truth.csv \
-    --img-dir path/to/images \
-    --trials 200
+python 02_backend/src/tuning.py --dir path/to/images --config config_default --trials 80
 ```
+
+The folder needs the images and a `labels.csv` (columns `Filename`, `Anchor` = QR text, `Amount`); another name via `--csv`. If a `points.csv` (`Filename`, `Anchor`, `x`, `y`; one click per countable object) lies next to it, the loss counts wrongly found objects instead of count differences, so "right count, wrong objects" is not rewarded.
+
+### Cross-validation
+
+By default the images are split into 5 folds. For each fold the parameters are tuned on the other folds and scored on the held-out images against the base config. The run ends with "better on every held-out fold" or a warning — only adopt the values in the first case. Finally the parameters are tuned on all images.
 
 ### Three modes
 
-| Mode | Parameters | Use when | Recommended trials |
-|---|---|---|---|
-| **`--mode full`** (default) | ~30 incl. all gate sub-thresholds and reject heuristics | You have time and want the most thorough search | 300+ |
-| **`--mode web`** | 14 — cost weights, gate thresholds, color weight, five enable/use booleans, area fractions | You want what the web UI exposes; mid-size search | 140–280 |
-| **`--mode minimal`** | 7 — `alpha`, `beta`, `gamma`, `axis_gate`, `matchshape_gate`, `min_area_frac`, `max_area_frac` (all reject booleans forced to True) | You want a fast, focused tune that converges reliably; recommended starting point | 70–140 |
+| Mode | Parameters | Use when |
+|---|---|---|
+| **`--mode minimal`** (default) | 3 — `axis_gate`, `matchshape_gate`, `color_weight` | Recommended; few parameters, little risk of fitting one dataset |
+| **`--mode web`** | minimal + cost weights and the five on/off switches of the app | Many diverse images |
+| **`--mode full`** | web + internal thresholds | Only with many diverse images |
 
-Rule of thumb: budget at least **10–20 trials per parameter** for TPE to get past the warm-up phase. With ~30 parameters and only 50–100 trials, TPE has no chance to do real exploitation. With 7 parameters and 100 trials, it converges comfortably.
-
-### How many images should you tune on?
-
-Tune on a **filtered subset** of 50–100 representative images — not on the full raw dataset.
-
-- Images where the QR code is not visible at all are automatically skipped by the tuner (`skipped_no_qr`), so they only slow the precompute but add nothing.
-- Physically unsolvable cases (severe occlusion, stacked objects) add a constant offset to the loss against which no parameter change can win — they make TPE's signal noisier.
-- After tuning, validate on the full raw set via `pytest 03_tests/test_segment_objects.py` to see real-world performance.
-
-Diversity matters more than count: 50 diverse images beat 200 similar ones.
+Rule of thumb: budget at least **10–20 trials per parameter**. A run with 80 trials and 5 folds takes about 30 minutes for 57 images on CPU (after the first, slower SAM pass).
 
 ### Useful flags
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--trials` | `200` | Number of Optuna trials |
-| `--seed` | `42` | Random seed for reproducibility |
-| `--device` | auto | `cpu` / `cuda` / `mps` (auto-detected by default) |
-| `--no-cache` | off | Disable the disk cache for SAM/QR precomputations |
-| `--file-col` / `--qr-col` / `--amount-col` | `Filename` / `Anchor` / `Amount` | Override CSV column names |
-| `--prompts` | `"foreground object"` | Comma-separated SAM3 prompts (mirrors `_DEFAULT_PROMPTS` in `inventory.py`) |
+| `--config` | `config_default` | Base preset; tuned values are written relative to it |
+| `--set KEY=VALUE` | – | Override a base field, e.g. `--set qr_carrier_counts=False` |
+| `--folds` | `5` | Cross-validation folds (`0` = skip) |
+| `--trials` | `80` | Trials per tuning run |
+| `--barcode` | off | Also use barcodes as anchors |
+| `--cache` | `<dir>/.eval_cache` | Cache folder for QR + SAM results |
+| `--out` | `02_backend/src/config_tuned.py` | Output file |
+
+### Measuring without tuning: `evaluate.py`
+
+```bash
+python 02_backend/src/evaluate.py --dir path/to/images --config config_default
+python 02_backend/src/evaluate.py --dir path/to/images --set qr_carrier_counts=False -v
+```
+
+Prints only metrics (exact images, count error, per material; with `points.csv` also found / rejected / merged / wrong group / false positives). Your images stay in their folder; only the cache is written (redirect with `--cache`).
 
 ### Output
 
-- `03_tests/outputs/tuning_results.json` — every trial with its parameters, loss and exact-match count, plus a per-image breakdown of the best trial
-- `02_backend/src/config_tuned.py` — best `GroupingConfig` as importable Python, overwritten on each run
+- `02_backend/src/config_tuned.py` — base preset plus every value that differs from it, with the losses and the cross-validation verdict in the docstring; overwritten on each run
 
 ### How to use the tuned configuration
 

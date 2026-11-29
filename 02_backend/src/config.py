@@ -25,6 +25,32 @@ class GroupingConfig:
     keep_anchor: bool = False
     enforce_unique_anchor: bool = True
 
+    # --- assignment of objects to codes ---
+    # "iterative":  start at the nearest code, refine with size/shape prototypes, cue-based rejection
+    # "appearance": cluster objects by colour (one cluster per code), then match clusters to codes by
+    #               proximity; no rejection
+    # "memory":     "appearance" + material memory (reference objects per material from earlier images)
+    assign_mode: str = "iterative"
+    cluster_seed: int = 0
+    memory_min_refs: int = 3      # references a material needs before the memory is used for it
+    memory_lambda: float = 1.0    # weight of proximity vs. appearance when the memory decides
+
+    # --- overlapping SAM masks ---
+    # "union": join every pair where the smaller mask lies >= contain_th inside the other, transitively
+    #          (old behaviour; suits data where SAM splits objects into fragments)
+    # "tree":  decide per containing mask: >= 2 disjoint inner masks = several objects (flagged for a
+    #          check), unless the gap between them is covered by an object on top; else fragments -> join
+    merge_mode: str = "union"
+    contain_th: float = 0.80
+
+    # --- QR carrier ---
+    # False: the mask carrying the QR code (card, label) is not counted and never an anchor.
+    qr_carrier_counts: bool = True
+    # only masks up to this many times the QR area count as carrier (relative to the code, no fixed
+    # card size): a card or label is a few times the code (conference cards 3-4.5x), an object the
+    # code merely lies on is larger (advent calendars 11-13x) and is kept
+    qr_carrier_max_area_ratio: float = 8.0
+
     # --- gates ---
     enable_size_gate: bool = True
     axis_gate: float = 0.20

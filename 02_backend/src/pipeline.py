@@ -5,9 +5,11 @@ import numpy as np
 
 from config import GroupingConfig, BarcodeConfig, QrConfig, DEFAULT_PROMPTS, DEFAULT_CROP
 from detection import detect_codes
-from segmentation import sam3_masks, hard_merge_overlaps
+from segmentation import sam3_raw, filter_masks, hard_merge_overlaps, resolve_containment
 from features import objects_from_masks
 from grouping import assign_to_qr_groups, touch_strength_to_group
+from grouping.appearance import assign_by_appearance
+from grouping.memory import assign_with_memory
 from visualization import draw_debug
 
 def load_image(path):
@@ -65,6 +67,32 @@ def _group_trust(items, masks_u8):
     return float(np.clip(1.0 - (0.5 * avg_touch + 0.5 * size_dev), 0.0, 1.0))
 
 
+def drop_qr_carriers(masks, qrs, max_area_ratio):
+    """Remove the mask that carries each QR code (card, label): the smallest mask covering the code,
+    if it is at most max_area_ratio times the code's area. Larger masks are objects the code lies on."""
+    drop = set()
+    for q in qrs:
+        poly = q.get("poly")
+        if poly is None or not masks:
+            continue
+        poly = np.asarray(poly, np.int32).reshape(-1, 2)
+        if len(poly) < 3:
+            continue
+        qr_mask = np.zeros(masks[0].shape, np.uint8)
+        cv2.fillPoly(qr_mask, [poly], 1)
+        qr_mask = qr_mask.astype(bool)
+        qr_area = int(qr_mask.sum())
+        if qr_area == 0:
+            continue
+        covering = [i for i, m in enumerate(masks) if np.count_nonzero(m & qr_mask) >= 0.8 * qr_area]
+        if not covering:
+            continue
+        carrier = min(covering, key=lambda i: masks[i].sum())
+        if masks[carrier].sum() <= max_area_ratio * qr_area:
+            drop.add(carrier)
+    return [m for i, m in enumerate(masks) if i not in drop]
+
+
 def process_image(
     bgr,
     rgb,
@@ -76,8 +104,53 @@ def process_image(
     expected_qrs=None,
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
+    memory=None,
 ):
+    seg = segment_image(
+        bgr,
+        rgb,
+        device=device,
+        prompts=prompts,
+        min_area_frac=min_area_frac,
+        max_area_frac=max_area_frac,
+        expected_qrs=expected_qrs,
+        qr_config=qr_config,
+        barcode_config=barcode_config,
+    )
+    res = group_objects(bgr, seg["qrs"], seg["kept"], config=config, memory=memory)
 
+    dbg = draw_debug(bgr, res["groups"], rejected=res["rejected"])
+    return (dbg, res["groups"], res["rejected"], len(seg["qrs"]), len(res["masks"]),
+            len(seg["dropped"]), res["trust_score"])
+
+
+def segment_image(
+    bgr,
+    rgb,
+    device="cpu",
+    prompts=DEFAULT_PROMPTS,
+    min_area_frac=0.01,
+    max_area_frac=0.40,
+    expected_qrs=None,
+    qr_config: Optional[QrConfig] = None,
+    barcode_config: Optional[BarcodeConfig] = None,
+):
+    """QR/barcode detection and size-filtered SAM masks (full-image coordinates)."""
+    raw = segment_raw(bgr, rgb, device=device, prompts=prompts, expected_qrs=expected_qrs,
+                      qr_config=qr_config, barcode_config=barcode_config)
+    return {"qrs": raw["qrs"], **select_masks(raw, min_area_frac, max_area_frac)}
+
+
+def segment_raw(
+    bgr,
+    rgb,
+    device="cpu",
+    prompts=DEFAULT_PROMPTS,
+    expected_qrs=None,
+    qr_config: Optional[QrConfig] = None,
+    barcode_config: Optional[BarcodeConfig] = None,
+):
+    """Slow, config-independent part: codes and ALL SAM masks with scores (cacheable)."""
     H, W = bgr.shape[:2]
 
     qrs = detect_codes(
@@ -90,34 +163,77 @@ def process_image(
     # crop picture to the inventory box [TODO: make it optional]
     crop_box = _get_fixed_crop_box(W, H)
     rgb_crop = crop_image(rgb, crop_box)
-    # cv2.imwrite("debug_crop.png", cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2BGR))
 
-    # getting Sam masks kept= filtered masks(too big/small masks are out-> based on parameters)
-    kept, dropped = sam3_masks(
-        rgb_crop,
-        prompts=prompts,
-        device=device,
-        min_area_frac=min_area_frac,
-        max_area_frac=max_area_frac,
+    raw = sam3_raw(rgb_crop, prompts=prompts, device=device)
+    masks = _project_masks_to_full_image([m for m, _ in raw], bgr.shape, crop_box)
+    return {
+        "qrs": qrs,
+        "masks": masks,
+        "scores": [s for _, s in raw],
+        "crop_hw": rgb_crop.shape[:2],
+    }
+
+
+def select_masks(raw, min_area_frac, max_area_frac):
+    """Size filter + NMS, in the same order as before (fractions of the cropped image SAM saw)."""
+    Hc, Wc = raw["crop_hw"]
+    kept, scores, dropped = filter_masks(
+        list(zip(raw["masks"], raw["scores"])), Hc, Wc,
+        min_area_frac=min_area_frac, max_area_frac=max_area_frac,
     )
-    kept = _project_masks_to_full_image(kept, bgr.shape, crop_box)
-    dropped = _project_masks_to_full_image(dropped, bgr.shape, crop_box)
+    return {"kept": kept, "kept_scores": scores, "dropped": dropped}
 
-    # hard merge if mask are strongly overlapping
-    kept = hard_merge_overlaps(bgr, kept)
+
+def group_objects(bgr, qrs, kept, config=None, memory=None):
+    """Fast, config-dependent part: merge masks, features, grouping to QR anchors, trust."""
+    config = config or GroupingConfig()
+    prepared = prepare_objects(bgr, qrs, kept, config)
+    return assign_objects(bgr.shape, qrs, prepared, config, memory)
+
+
+def prepare_objects(bgr, qrs, kept, config):
+    """Masks -> objects with features. Depends on the config only through qr_carrier_counts,
+    qr_carrier_max_area_ratio and feature constants, so tuning can reuse it across trials."""
+    # drop the QR carrier before merging, so a card merged with a touching object cannot take it along
+    carriers = []
+    if not config.qr_carrier_counts:
+        remaining = drop_qr_carriers(kept, qrs, config.qr_carrier_max_area_ratio)
+        carriers = [m for m in kept if not any(m is r for r in remaining)]
+        kept = remaining
+
+    if config.merge_mode == "tree":
+        # every other mask (incl. a dropped QR card) can be the object lying on top of a split object
+        masks, ambiguous = resolve_containment(kept, config.contain_th, occluders=list(kept) + carriers)
+    else:
+        # hard merge if mask are strongly overlapping
+        masks = hard_merge_overlaps(bgr, kept, overlap_th=config.contain_th)
+        ambiguous = [False] * len(masks)
 
     # masks to objects
     objs = objects_from_masks(
         bgr,
-        kept,
+        masks,
         config=config,
         include_distance_transform=True,
     )
+    for o in objs:
+        o["ambiguous"] = ambiguous[o["id"]]
+    return {"masks": masks, "objs": objs}
 
-    masks_u8 = [o["mask"].astype(np.uint8) for o in objs]
 
+def assign_objects(image_shape, qrs, prepared, config, memory=None):
+    """Grouping to QR anchors, outlier rejection, trust."""
+    H, W = image_shape[:2]
+    masks, objs = prepared["masks"], prepared["objs"]
+    # indexed by mask index = o["id"] (objects skip empty masks, so object order can differ)
+    masks_u8 = [m.astype(np.uint8) for m in masks]
 
-    result = assign_to_qr_groups(objs, qrs, W, H, config=config)
+    if config.assign_mode == "memory":
+        result = assign_with_memory(objs, qrs, W, H, config, memory)
+    elif config.assign_mode == "appearance":
+        result = assign_by_appearance(objs, qrs, W, H, config)
+    else:
+        result = assign_to_qr_groups(objs, qrs, W, H, config=config)
     groups = result["groups"]
     rejected = result["rejected"]
 
@@ -128,6 +244,8 @@ def process_image(
     # per-group trust attached to each group dict
     for g in groups:
         g["trust_score"] = _group_trust(g["items"], masks_u8)
+        # a "several objects" decision of the merge step that the image cannot confirm
+        g["needs_check"] = any(o.get("ambiguous", False) for o in g["items"])
 
     # overall trust = mean of per-group trusts
     if groups:
@@ -135,5 +253,4 @@ def process_image(
     else:
         trust_score = 1.0
 
-    dbg = draw_debug(bgr, groups, rejected=rejected)
-    return dbg, groups, rejected, len(qrs), len(kept), len(dropped), trust_score
+    return {"groups": groups, "rejected": rejected, "masks": masks, "trust_score": trust_score}
