@@ -17,8 +17,9 @@ config = GroupingConfig(
     qr_carrier_counts=False,
     # touching objects that SAM also outlines together are split; please-check flag
     merge_mode="tree",
-    # colour clustering per code + material memory learned from earlier captures (.memory/config_conference.json)
-    assign_mode="memory",
+    # colour clustering per code, then clusters matched to codes by proximity. The material memory
+    # ("memory") gave no reliable gain in exact counts in fair tests (capture order, cross-day), so it is off.
+    assign_mode="appearance",
 )
 
 min_area_frac = 0.0005
