@@ -25,6 +25,9 @@ config = GroupingConfig(
     min_one_per_code=True,
 )
 
+# SAM score threshold: 0.2 finds flat white items (Post-its) and pens under the QR card (trial)
+sam_score_th = 0.2
+
 min_area_frac = 0.0005
 max_area_frac = 0.40
 
