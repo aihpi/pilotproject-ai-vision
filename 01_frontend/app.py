@@ -584,6 +584,7 @@ def run_pipeline(
         qr_config=qr_config,
         barcode_config=barcode_config,
         memory=MEMORY if config.assign_mode == "memory" else None,
+        score_th=getattr(preset, "sam_score_th", 0.3),
     )
     if config.assign_mode == "memory":
         MEMORY.learn(groups)

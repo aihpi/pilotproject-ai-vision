@@ -105,6 +105,7 @@ def process_image(
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
     memory=None,
+    score_th=0.3,
 ):
     seg = segment_image(
         bgr,
@@ -116,6 +117,7 @@ def process_image(
         expected_qrs=expected_qrs,
         qr_config=qr_config,
         barcode_config=barcode_config,
+        score_th=score_th,
     )
     res = group_objects(bgr, seg["qrs"], seg["kept"], config=config, memory=memory)
 
@@ -134,9 +136,10 @@ def segment_image(
     expected_qrs=None,
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
+    score_th=0.3,
 ):
     """QR/barcode detection and size-filtered SAM masks (full-image coordinates)."""
-    raw = segment_raw(bgr, rgb, device=device, prompts=prompts, expected_qrs=expected_qrs,
+    raw = segment_raw(bgr, rgb, device=device, prompts=prompts, expected_qrs=expected_qrs, score_th=score_th,
                       qr_config=qr_config, barcode_config=barcode_config)
     return {"qrs": raw["qrs"], **select_masks(raw, min_area_frac, max_area_frac)}
 
@@ -149,6 +152,7 @@ def segment_raw(
     expected_qrs=None,
     qr_config: Optional[QrConfig] = None,
     barcode_config: Optional[BarcodeConfig] = None,
+    score_th=0.3,
 ):
     """Slow, config-independent part: codes and ALL SAM masks with scores (cacheable)."""
     H, W = bgr.shape[:2]
@@ -164,7 +168,7 @@ def segment_raw(
     crop_box = _get_fixed_crop_box(W, H)
     rgb_crop = crop_image(rgb, crop_box)
 
-    raw = sam3_raw(rgb_crop, prompts=prompts, device=device)
+    raw = sam3_raw(rgb_crop, prompts=prompts, device=device, score_th=score_th)
     masks = _project_masks_to_full_image([m for m, _ in raw], bgr.shape, crop_box)
     return {
         "qrs": qrs,
