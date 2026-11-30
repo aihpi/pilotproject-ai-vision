@@ -41,15 +41,25 @@ MEMORY = MaterialMemory.load(MEMORY_PATH)
 def memory_status():
     if preset.config.assign_mode != "memory":
         return "Material memory is off (assign_mode is not \"memory\")."
-    if not MEMORY.refs:
+    texts = sorted(t for t in set(MEMORY.refs) | set(MEMORY.verified) if MEMORY.count(t))
+    if not texts:
         return "Material memory: empty — it learns from every analysed image."
-    rows = [f"{t.split(';')[0].replace('Name: ', '')}: {len(r)}" for t, r in sorted(MEMORY.refs.items()) if r]
+    rows = [f"{t.split(';')[0].replace('Name: ', '')}: {MEMORY.count(t)} ({MEMORY.count_verified(t)} confirmed)"
+            for t in texts]
     return "Material memory (references per material): " + ", ".join(rows)
 
 
 def reset_memory():
     MEMORY.reset()
     MEMORY.save(MEMORY_PATH)
+    return memory_status()
+
+
+def confirm_last_image():
+    n = MEMORY.confirm_last()
+    MEMORY.save(MEMORY_PATH)
+    gr.Info(f"{n} objects of the last image stored as confirmed references." if n else
+            "Nothing to confirm: analyse an image first (only objects without 'please check' are stored).")
     return memory_status()
 
 
@@ -1422,9 +1432,13 @@ with gr.Blocks() as demo:
                                                   value=UI_DEFAULTS["use_inner_lines"])
                 with gr.Accordion("Material Memory", open=False):
                     memory_info = gr.Markdown(memory_status())
+                    gr.Markdown("After an analysis: confirm the counts if they are right (the objects become "
+                                "confirmed references), or forget the image if they are wrong.")
                     with gr.Row():
+                        confirm_btn = gr.Button("✓ Confirm counts of last image")
                         forget_btn = gr.Button("↶ Forget last image")
                         reset_memory_btn = gr.Button("Reset memory")
+                    confirm_btn.click(fn=confirm_last_image, outputs=memory_info)
                     forget_btn.click(fn=forget_last_image, outputs=memory_info)
                     reset_memory_btn.click(fn=reset_memory, outputs=memory_info)
                 with gr.Accordion("Anchor Types", open=False):
