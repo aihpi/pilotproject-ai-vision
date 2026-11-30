@@ -5,6 +5,8 @@ that share a colour. The same materials recur across images, so the memory keeps
 material (colour and canonical silhouette) from confident results and uses them for the next images.
 
 Learning: only objects that are not flagged ambiguous and whose group does not need a check.
+Active learning: a person can confirm the counts of an image; its references become "verified" and are
+never pushed out by self-learned ones (the oldest self-learned references are replaced first).
 Use (assign_mode "memory"): colour clustering first; then every object whose clustered material has
 references may move to the material with the lowest
     colour distance (median over refs, scaled Lab) / 3 + silhouette distance (median) + lambda x proximity
@@ -21,18 +23,50 @@ import numpy as np
 from .appearance import assign_by_appearance, _LAB_SCALE
 from .state import _dpos, _canonical_silhouette, _silhouette_distance, _SILHOUETTE_SIZE
 
-MEMORY_VERSION = 1
+MEMORY_VERSION = 2
 _MAX_SIL_REFS = 40  # silhouette comparisons per material (cost)
 
 
+def _pack(refs):
+    return [{"lab": lab.tolist(), "sil": np.packbits(s).tolist()} for lab, s in refs]
+
+
+def _unpack(items):
+    n = _SILHOUETTE_SIZE * _SILHOUETTE_SIZE
+    out = []
+    for r in items:
+        sil = np.unpackbits(np.array(r["sil"], np.uint8))[:n].reshape(_SILHOUETTE_SIZE, _SILHOUETTE_SIZE)
+        out.append((np.array(r["lab"], np.float32), sil.astype(bool)))
+    return out
+
+
 class MaterialMemory:
+    """Two stores per material: references learned from the pipeline's own confident results (recent,
+    replaced over time) and references a person confirmed (verified, never pushed out by unconfirmed ones).
+    Active learning: "confirm" moves the last image's references into the verified store."""
+
     def __init__(self, size=60):
         self.size = size
-        self.refs = defaultdict(lambda: deque(maxlen=size))  # text -> deque of (lab, silhouette)
-        self._undo = {}  # text -> copy of its references before the last learn(), for forget_last()
+        self.refs = defaultdict(lambda: deque(maxlen=size))      # text -> (lab, silhouette), self-learned
+        self.verified = defaultdict(lambda: deque(maxlen=size))  # text -> (lab, silhouette), confirmed
+        self._undo = {}   # (store, text) -> its references before the last change, for forget_last()
+        self._last = []   # (text, entry) added by the last learn(), for confirm_last()
 
     def count(self, text):
-        return len(self.refs.get(text, ()))
+        return len(self.refs.get(text, ())) + len(self.verified.get(text, ()))
+
+    def count_verified(self, text):
+        return len(self.verified.get(text, ()))
+
+    def _pool(self, text):
+        # confirmed references count together with the self-learned ones; confirming protects them from
+        # being pushed out (comparing with confirmed ones only was measured worse: fewer, less varied refs)
+        return list(self.refs.get(text, ())) + list(self.verified.get(text, ()))
+
+    def _remember(self, store, text):
+        key = (store, text)
+        if key not in self._undo:
+            self._undo[key] = list((self.refs if store == "u" else self.verified)[text])
 
     @staticmethod
     def entries(groups):
@@ -53,42 +87,59 @@ class MaterialMemory:
     def add_entries(self, entries):
         # keep the previous state of every touched material: a full deque drops old entries on append,
         # so popping the new ones would not bring those back
-        self._undo = {}
+        self._undo, self._last = {}, []
         for text, lab, sil in entries:
-            if text not in self._undo:
-                self._undo[text] = list(self.refs[text])
-            self.refs[text].append((lab, sil))
+            self._remember("u", text)
+            entry = (lab, sil)
+            self.refs[text].append(entry)
+            self._last.append((text, entry))
 
     def learn(self, groups):
         """Add confident objects of an analysed image (groups as returned by the pipeline)."""
         self.add_entries(self.entries(groups))
 
+    def confirm_last(self):
+        """A person confirmed the counts of the last image: its references become verified."""
+        moved = 0
+        for text, entry in self._last:
+            self._remember("u", text)
+            self._remember("v", text)
+            kept = [e for e in self.refs[text] if e is not entry]
+            if len(kept) < len(self.refs[text]):
+                self.refs[text] = deque(kept, maxlen=self.size)
+            self.verified[text].append(entry)
+            moved += 1
+        self._last = []
+        return moved
+
     def forget_last(self):
-        """Undo the last learn() call (e.g. when the user corrects that image)."""
-        for text, before in self._undo.items():
-            self.refs[text] = deque(before, maxlen=self.size)
-        self._undo = {}
+        """Undo the last learn() and a confirmation of it (e.g. when the counts were wrong)."""
+        for (store, text), before in self._undo.items():
+            (self.refs if store == "u" else self.verified)[text] = deque(before, maxlen=self.size)
+        self._undo, self._last = {}, []
 
     def reset(self):
         self.refs.clear()
-        self._undo = {}
+        self.verified.clear()
+        self._undo, self._last = {}, []
 
     def cost(self, o, text, sil=None):
-        refs = self.refs[text]
+        refs = self._pool(text)
         col = np.median([np.linalg.norm((o["lab"] - lab) / _LAB_SCALE) for lab, _ in refs]) / 3.0
         if sil is None and o.get("contour") is not None:
             sil = _canonical_silhouette(o["contour"])
         if sil is None:
             return float(col) + 1.0
-        recent = list(refs)[-_MAX_SIL_REFS:]
+        recent = refs[-_MAX_SIL_REFS:]
         shp = np.median([_silhouette_distance(sil, s) for _, s in recent])
         return float(col + shp)
 
     # --- persistence ---
     def save(self, path):
+        texts = set(self.refs) | set(self.verified)
         data = {"version": MEMORY_VERSION, "size": self.size, "silhouette": _SILHOUETTE_SIZE, "materials": {
-            t: [{"lab": lab.tolist(), "sil": np.packbits(s).tolist()} for lab, s in refs]
-            for t, refs in self.refs.items()}}
+            t: {"recent": _pack(self.refs.get(t, ())), "verified": _pack(self.verified.get(t, ()))}
+            for t in texts}}
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -105,13 +156,14 @@ class MaterialMemory:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             return mem  # unreadable file: start fresh rather than fail the app
-        if data.get("version") != MEMORY_VERSION or data.get("silhouette") != _SILHOUETTE_SIZE:
+        if data.get("silhouette") != _SILHOUETTE_SIZE or data.get("version") not in (1, MEMORY_VERSION):
             return mem  # incompatible file: start fresh
-        n = _SILHOUETTE_SIZE * _SILHOUETTE_SIZE
-        for t, refs in data["materials"].items():
-            for r in refs:
-                sil = np.unpackbits(np.array(r["sil"], np.uint8))[:n].reshape(_SILHOUETTE_SIZE, _SILHOUETTE_SIZE)
-                mem.refs[t].append((np.array(r["lab"], np.float32), sil.astype(bool)))
+        for t, m in data["materials"].items():
+            if data["version"] == 1:  # old files: everything was self-learned
+                mem.refs[t].extend(_unpack(m))
+            else:
+                mem.refs[t].extend(_unpack(m["recent"]))
+                mem.verified[t].extend(_unpack(m["verified"]))
         return mem
 
 
