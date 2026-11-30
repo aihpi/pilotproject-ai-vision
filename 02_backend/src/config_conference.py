@@ -25,8 +25,9 @@ config = GroupingConfig(
     min_one_per_code=True,
 )
 
-# SAM score threshold: 0.2 finds flat white items (Post-its) and pens under the QR card (trial)
-sam_score_th = 0.2
+# SAM score threshold: lower finds more (Post-its: 0.2 found 396/402 objects) but adds false detections;
+# on the conference captures 0.3-0.35 gives the most exact images (0.2: 39/57, 0.3: 43/57). Tune per setup.
+sam_score_th = 0.3
 
 min_area_frac = 0.0005
 max_area_frac = 0.40
