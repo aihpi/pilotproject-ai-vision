@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import cv2
+import numpy as np
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -96,6 +97,78 @@ SPACES = {"none": lambda trial: {}, "minimal": _space_minimal, "web": _space_web
 
 # SAM score thresholds tried when --tune-sam is set (objects are prepared once per threshold)
 SAM_THRESHOLDS = (0.15, 0.2, 0.25, 0.3, 0.35)
+
+
+# --- setup search: discrete switches instead of numbers -------------------------------------------
+
+SETUP_SAM = (0.2, 0.25, 0.3, 0.35)
+SETUP_PREP = [dict(merge_mode=m, qr_carrier_counts=c) for m in ("tree", "union") for c in (False, True)]
+SETUP_WEIGHTS = {  # colour, shape, size, inner lines
+    "colour": (1.0, 0.0, 0.0, 0.0),
+    "colour+shape": (1.0, 1.0, 0.0, 0.0),
+    "colour+shape+lines": (1.0, 1.0, 0.0, 0.5),
+    "colour+shape+size": (1.0, 1.0, 1.0, 0.0),
+    "shape+lines": (0.0, 1.0, 0.0, 0.5),
+}
+SETUP_ASSIGN = [dict(assign_mode="iterative")] + [
+    dict(assign_mode="appearance", cluster_weights=w, min_one_per_code=one)
+    for w in SETUP_WEIGHTS.values() for one in (False, True)]
+
+
+def _describe(sam_th, prep, assign):
+    if assign["assign_mode"] == "iterative":
+        how = "old assignment (nearest code + rejection)"
+    else:
+        name = next(k for k, v in SETUP_WEIGHTS.items() if v == assign["cluster_weights"])
+        how = f"appearance [{name}]" + (", min 1 per code" if assign["min_one_per_code"] else "")
+    return (f"SAM {sam_th}, merge {prep['merge_mode']}, carrier {'counts' if prep['qr_carrier_counts'] else 'not counted'}, "
+            f"{how}")
+
+
+def setup_search(args, preset, base_config):
+    """Try every combination of the setup switches on every image; one combination of the preparation
+    (SAM threshold, merge, carrier) is held in memory at a time, only per-image losses are kept."""
+    data = Path(args.dir) if Path(args.dir).is_absolute() else Path.cwd() / args.dir
+    cache_dir = Path(args.cache) if args.cache else data / ".eval_cache"
+    expected = defaultdict(dict)
+    for r in read_csv(data / args.csv):
+        if (r.get("Amount") or "").strip():
+            expected[r["Filename"].strip()][r["Anchor"].strip()] = int(float(r["Amount"]))
+    points = defaultdict(list)
+    if (data / "points.csv").exists():
+        for r in read_csv(data / "points.csv"):
+            points[r["Filename"].strip()].append((r["Anchor"].strip(), int(float(r["x"])), int(float(r["y"]))))
+    files = [fn for fn in sorted(expected) if (data / fn).exists()]
+
+    combos = [(th, prep, assign) for th in SETUP_SAM for prep in SETUP_PREP for assign in SETUP_ASSIGN]
+    loss = np.zeros((len(files), len(combos)))
+    exact = np.zeros((len(files), len(combos)), bool)
+    for n, fn in enumerate(files):
+        print(f"[setup] {n + 1}/{len(files)} {fn}", flush=True)
+        bgr = cv2.imread(str(data / fn))
+        raw = cached_raw(data / fn, bgr, None, cache_dir, args.prompts, args.device, args.barcode, score_th=RAW_FLOOR)
+        img = {"name": fn, "shape": bgr.shape, "expected": expected[fn], "points": points.get(fn, [])}
+        for th in SETUP_SAM:
+            seg = {"qrs": raw["qrs"], **select_masks(filter_score(raw, th), preset.min_area_frac, preset.max_area_frac)}
+            for prep in SETUP_PREP:
+                cfg = dataclasses.replace(base_config, **prep)
+                prepared = prepare_objects(bgr, seg["qrs"], seg["kept"], cfg) if seg["qrs"] else None
+                for assign in SETUP_ASSIGN:
+                    c = combos.index((th, prep, assign))
+                    if prepared is None:  # no code read: every setup fails the same way
+                        loss[n, c] = sum(img["expected"].values()); continue
+                    res = assign_objects(bgr.shape, seg["qrs"], prepared, dataclasses.replace(cfg, **assign))
+                    got = defaultdict(int)
+                    for g in res["groups"]:
+                        got[(g.get("qr") or {}).get("text")] += len(g["items"])
+                    exact[n, c] = all(got.get(a, 0) == v for a, v in img["expected"].items())
+                    if img["points"]:
+                        outcomes, fps = evaluate_points(img["points"], seg, res)
+                        loss[n, c] = (sum(o != "ok" for _, o in outcomes)
+                                      + fps["qr_carrier_counted"] + fps["other_counted"])
+                    else:
+                        loss[n, c] = sum(abs(got.get(a, 0) - v) for a, v in img["expected"].items())
+    return files, combos, loss, exact
 
 
 def _param_names(space):
@@ -225,7 +298,7 @@ def main() -> None:
     ap.add_argument("--config", default="config_default", help="base config module")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="override a base GroupingConfig field, repeatable (e.g. qr_carrier_counts=False)")
-    ap.add_argument("--mode", choices=list(SPACES), default="minimal",
+    ap.add_argument("--mode", choices=list(SPACES) + ["setup"], default="minimal",
                     help="minimal: 3 tolerances (default); web: + weights and switches; full: + internal thresholds")
     ap.add_argument("--trials", type=int, default=80, help="trials per tuning run")
     ap.add_argument("--folds", type=int, default=5, help="cross-validation folds (0 = skip)")
@@ -241,6 +314,8 @@ def main() -> None:
     args.prompts = tuple(p.strip() for p in args.prompts.split(",") if p.strip())
 
     preset, base_config = load_config(args.config, args.set)
+    if args.mode == "setup":
+        return main_setup(args, preset, base_config)
     space = SPACES[args.mode]
     images = load_images(args, preset, base_config)
     if not images:
@@ -280,6 +355,35 @@ def main() -> None:
     print(f"\n[tuning] all images: {base_l:.0f} -> {tuned_l:.0f}; {verdict}")
     print(f"[tuning] params: {params}" + (f", sam_score_th: {th}" if args.tune_sam else ""))
     print(f"[tuning] wrote {args.out}")
+
+
+def main_setup(args, preset, base_config):
+    files, combos, loss, exact = setup_search(args, preset, base_config)
+    n = len(files)
+    kind = "object errors" if (Path(args.dir) / "points.csv").exists() else "count errors"
+    print(f"\n[setup] {n} images, {len(combos)} combinations, loss = {kind}")
+    order = np.argsort(loss.sum(0), kind="stable")
+    print("[setup] best combinations on all images:")
+    for c in order[:8]:
+        print(f"   {exact[:, c].sum():3d}/{n} exact ({exact[:, c].mean():4.0%}), {loss[:, c].sum():5.0f} errors  "
+              f"{_describe(*combos[c])}")
+    if args.folds and args.folds >= 2 and n >= args.folds:
+        idx = list(range(n)); random.Random(args.seed).shuffle(idx)
+        folds = [idx[f::args.folds] for f in range(args.folds)]
+        held_exact = 0
+        print(f"[cv] {args.folds} folds: setup chosen on the other images, scored on the held-out ones")
+        for f, held in enumerate(folds):
+            train = [i for i in idx if i not in held]
+            best = int(np.argmin(loss[train].sum(0)))
+            held_exact += exact[held, best].sum()
+            print(f"[cv] fold {f + 1}: {exact[held, best].sum()}/{len(held)} exact  {_describe(*combos[best])}")
+        print(f"[cv] held-out exact overall: {held_exact}/{n} ({held_exact / n:.0%}) - expected on new images")
+    th, prep, assign = combos[order[0]]
+    params = {**prep, **assign}
+    note = (f"setup search: {exact[:, order[0]].sum()}/{n} exact, {loss[:, order[0]].sum():.0f} {kind} "
+            f"on {n} images; {_describe(th, prep, assign)}")
+    write_config(Path(args.out), args.config, params, preset, note, th)
+    print(f"[setup] wrote {args.out}")
 
 
 if __name__ == "__main__":
