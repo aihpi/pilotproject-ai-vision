@@ -135,7 +135,8 @@ def load_images(args, preset, base_config) -> List[Dict[str, Any]]:
             continue
         print(f"[prepare] {fn}", flush=True)
         bgr = cv2.imread(str(img_path))
-        raw = cached_raw(img_path, bgr, None, cache_dir, args.prompts, args.device, args.barcode)
+        raw = cached_raw(img_path, bgr, None, cache_dir, args.prompts, args.device, args.barcode,
+                         score_th=getattr(preset, "sam_score_th", 0.3))
         if not raw["qrs"]:
             print(f"[prepare]   no code detected, skipped")
             continue

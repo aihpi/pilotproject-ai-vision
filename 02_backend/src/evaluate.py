@@ -89,9 +89,12 @@ def load_config(module_name, overrides):
 CACHE_VERSION = "raw-v1"  # bump when QR detection or SAM code changes
 
 
-def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=False, expected_qrs=None):
+def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=False, expected_qrs=None,
+               score_th=0.3):
     """Codes + ALL SAM masks with scores (before size filter and NMS), cached per image and settings."""
     key = hashlib.sha1(img_path.read_bytes())
+    if score_th != 0.3:  # default keeps existing cache keys valid
+        key.update(repr(("score_th", score_th)).encode())
     key.update(repr((CACHE_VERSION, tuple(prompts), device, barcode, expected_qrs, tuple(DEFAULT_CROP),
                      sorted(WECHAT_MODELS.items()))).encode())
     path = Path(cache_dir) / f"{img_path.stem}_{key.hexdigest()[:12]}.pkl"
@@ -109,6 +112,7 @@ def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=Fal
         device=device,
         prompts=tuple(prompts),
         expected_qrs=expected_qrs,
+        score_th=score_th,
         qr_config=QrConfig(enabled=True, wechat_models=WECHAT_MODELS),
         barcode_config=BarcodeConfig(enabled=barcode),
     )
@@ -120,7 +124,9 @@ def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=Fal
 
 def cached_segmentation(img_path, bgr, rgb, args, preset, cache_dir, expected_qrs=None):
     """Same result as pipeline.segment_image, from the raw cache."""
-    raw = cached_raw(img_path, bgr, rgb, cache_dir, args.prompts, args.device, args.barcode, expected_qrs)
+    score_th = getattr(args, "score_th", None)
+    score_th = score_th if score_th is not None else getattr(preset, "sam_score_th", 0.3)
+    raw = cached_raw(img_path, bgr, rgb, cache_dir, args.prompts, args.device, args.barcode, expected_qrs, score_th)
     return {"qrs": raw["qrs"], **select_masks(raw, preset.min_area_frac, preset.max_area_frac)}
 
 
@@ -193,6 +199,8 @@ def main():
     ap.add_argument("--prompts", default=",".join(DEFAULT_PROMPTS))
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--barcode", action="store_true", help="also use barcodes as anchors (as the app checkbox)")
+    ap.add_argument("--score-th", type=float, default=None,
+                    help="SAM score threshold (default: the preset's sam_score_th, else 0.3)")
     ap.add_argument("--expected-qrs", action="store_true",
                     help="pass the CSV anchors to the QR decoder (as tuning.py and the tests do; the app does not)")
     ap.add_argument("--cache", help="cache folder (default <dir>/.eval_cache)")
