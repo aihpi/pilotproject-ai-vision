@@ -1223,9 +1223,25 @@ input[type="range"],
 .howto-text ul li,
 .howto-text ol li,
 .howto-text strong,
-.howto-text em {
+.howto-text em,
+.howto-text h3,
+.howto-text td,
+.howto-text th {
     color: #f1f5f9 !important;
     -webkit-text-fill-color: #f1f5f9 !important;
+}
+/* facts table: dark rows instead of the theme's light table colours */
+.howto-text table,
+.howto-text thead,
+.howto-text tbody,
+.howto-text tr,
+.howto-text td,
+.howto-text th {
+    background: #111827 !important;
+    border-color: #334155 !important;
+}
+.howto-text tr:nth-child(even) td {
+    background: #1f2937 !important;
 }
 /* Logo-Leiste ganz oben */
 .logo-bar {
