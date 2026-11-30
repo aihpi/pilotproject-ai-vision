@@ -38,6 +38,27 @@ MEMORY_PATH = Path(getattr(preset, "memory_path", PROJECT_ROOT / ".memory" / f"{
 MEMORY = MaterialMemory.load(MEMORY_PATH)
 
 
+# live captures: every camera analysis is kept for checking afterwards (outside git, see .gitignore)
+LIVE_DIR = PROJECT_ROOT / "06_live_captures"
+
+
+def save_live_capture(bgr, dbg, got, settings):
+    import time
+    LIVE_DIR.mkdir(exist_ok=True)
+    name = time.strftime("%Y%m%d_%H%M%S")
+    cv2.imwrite(str(LIVE_DIR / f"{name}.png"), bgr)
+    cv2.imwrite(str(LIVE_DIR / f"{name}_result.jpg"), dbg, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    log = LIVE_DIR / "counts.csv"
+    new = not log.exists()
+    with open(log, "a", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["Filename", "Anchor", "Amount", "Detected", "Settings"])
+        for anchor, count in sorted(got.items()):
+            w.writerow([f"{name}.png", anchor, "", count, settings])
+    return name
+
+
 def memory_status():
     if preset.config.assign_mode != "memory":
         return "Material memory is off (assign_mode is not \"memory\")."
@@ -89,7 +110,11 @@ UI_DEFAULTS = {
     "use_shape":               preset.config.cluster_weights[1] > 0,
     "use_size":                preset.config.cluster_weights[2] > 0,
     "use_inner_lines":         preset.config.cluster_weights[3] > 0,
+    "min_one_per_code":        preset.config.min_one_per_code,
+    "split_touching":          preset.config.merge_mode == "tree",
+    "sam_score_th":            getattr(preset, "sam_score_th", 0.3),
 }
+LEGACY_GROUPING = preset.config.assign_mode == "iterative"  # old controls only act in the old assignment
 
 
 def open_csv(file_obj):
@@ -145,6 +170,8 @@ def build_config(
     use_shape=True,
     use_size=False,
     use_inner_lines=False,
+    min_one_per_code=False,
+    split_touching=False,
 ):
     # checked feature: the preset's weight, or a measured default if the preset has it off; unchecked: 0
     on_default = (1.0, 1.0, 1.0, 0.5)  # inner lines: 0.5 measured best on metal parts
@@ -168,6 +195,8 @@ def build_config(
         color_weight=(preset.config.color_weight or 0.35) if remove_unusual_color else 0.0,
         qr_carrier_counts=bool(qr_carrier_counts),
         cluster_weights=weights,
+        min_one_per_code=bool(min_one_per_code),
+        merge_mode="tree" if split_touching else "union",
     )
 
 
@@ -528,6 +557,9 @@ def run_pipeline(
     use_shape=True,
     use_size=False,
     use_inner_lines=False,
+    min_one_per_code=False,
+    split_touching=False,
+    sam_score_th=0.3,
     ):
     if camera is not None:
         bgr = camera.snapshot()
@@ -566,6 +598,8 @@ def run_pipeline(
     use_shape,
     use_size,
     use_inner_lines,
+    min_one_per_code,
+    split_touching,
     )
 
     qr_config = QrConfig(
@@ -584,7 +618,7 @@ def run_pipeline(
         qr_config=qr_config,
         barcode_config=barcode_config,
         memory=MEMORY if config.assign_mode == "memory" else None,
-        score_th=getattr(preset, "sam_score_th", 0.3),
+        score_th=float(sam_score_th),
     )
     if config.assign_mode == "memory":
         MEMORY.learn(groups)
@@ -613,6 +647,11 @@ def run_pipeline(
     failure_reasons = analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop)
     result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0),
                                      group_trust=group_trust, needs_check=needs_check)
+    if camera is not None:
+        settings = (f"sam {float(sam_score_th):.2f}; weights {config.cluster_weights}; merge {config.merge_mode}; "
+                    f"min_one {config.min_one_per_code}; carrier {config.qr_carrier_counts}; assign {config.assign_mode}")
+        saved = save_live_capture(bgr, dbg, got, settings)
+        result_html += f"<div style='color:#94a3b8; margin-top:8px;'>Saved as 06_live_captures/{saved}.png</div>"
 
     dbg_rgb = cv2.cvtColor(dbg, cv2.COLOR_BGR2RGB)
     return dbg_rgb, result_html
@@ -1250,99 +1289,38 @@ with gr.Blocks() as demo:
 
         gr.Markdown("# Inventory Detection Tool")
         gr.Markdown(
-            "Upload an image and adjust parameters to control object grouping and filtering.",
+            "Counts objects per material: every material is marked by a QR code next to it."
+            if CAMERA_MODE else
+            "Upload an image; the tool counts the objects per material (QR code) and compares with a CSV.",
             elem_classes=["intro-text"]
         )
-        with gr.Accordion("How to use this tool", open=False):
+        with gr.Accordion("ℹ️ How it works & facts", open=False):
             gr.Markdown(
                 elem_classes=["howto-text"],
                 value=textwrap.dedent("""
-                    ### Quick Start
+                    ### How it works
+                    1. **Image** – the camera image of the sheet is straightened and corrected for lens distortion.
+                    2. **QR codes** – every code is read (WeChat QR detector in OpenCV, fallback zxing-cpp);
+                       one code = one material.
+                    3. **Finding objects** – SAM 3 outlines every object for the prompt *"foreground object"*.
+                    4. **Cleaning up** – the card carrying a QR code is removed; when one outline encloses several
+                       objects they are split (⚠ *please check* if unsure).
+                    5. **Grouping** – objects that look alike (colour + shape, optionally inner lines) form one group
+                       per material; each group goes to its nearest code. A material memory of earlier images
+                       (colour + outline) corrects mix-ups.
+                    6. **Counting** – objects per material; optionally compared with expected counts from a CSV.
 
-                    1. Upload an image of the items you want to count (under **Image**).
-                    2. Describe what should be segmented in the **Prompt** field
-                       (e.g. *"screws"*, *"boxes"*, *"machine parts"*) — this tells
-                       the model which objects to look for.
-                       > ⚠️ *Wording matters:* singular vs. plural (e.g. **"screw"**
-                       > vs. **"screws"**) or slight rephrasings can lead to noticeably
-                       > different segmentation results. If a run looks off, try
-                       > varying the prompt.
-                    3. *(Optional)* Upload a CSV with expected counts and map its
-                       columns under **Validation Data (CSV)**.
-                    4. Click **Run**. The processed image and an inventory summary
-                       appear on the right.
-
-                    ### What the sections do
-                    - **Prompt** — describe the objects you want to detect
-                      (e.g. *"screws"*, *"boxes"*).
-                    - **Validation Data (CSV)** — provides expected counts so each
-                      detected group is rated OK / FAILED.
-                    - **Anchor Types** — choose whether QR codes, barcodes, or both
-                      identify groups.
-                    - **Segmentation** — min/max object size (in % of image area) to
-                      ignore fragments and oversized regions.
-                    - **Grouping** — controls how detected objects are grouped:
-                        - *Hard Criteria:* strict size/shape thresholds an object
-                          must meet.
-                        - *Soft Criteria:* weighting that decides which group an
-                          ambiguous object belongs to.
-                    - **Filtering** — final cleanup removing objects that don't fit
-                      their group (size, shape, texture, color, reflections).
-
-                    ### Reading the results
-                    - **Reliability Score** — overall confidence of the run
-                      (green / yellow / red).
-                    - **Inventory OK / FAILED** — per-material comparison against
-                      your CSV.
-                    - **Possible Failure Reasons** — shown only when something
-                      didn't match the expectation.
-
-                    > **Tip:** hover over the ℹ️ buttons inside each accordion for
-                    > parameter details.
-
-                    ### Detection variants
-
-                    The tool behaves differently depending on how many anchors
-                    (QR codes / barcodes) are detected and whether you provide
-                    validation data:
-
-                    **No anchor detected**
-                    All segmented objects are treated as one combined group. The
-                    result shows a single total count.
-                    - *Without CSV:* you only see how many objects were detected.
-                    - *With CSV:* the total detected count is compared against the
-                      **sum** of all expected counts in your CSV — useful when you
-                      don't care which item is which, only that the overall count
-                      matches.
-
-                    **One anchor detected**
-                    All segmented objects are assigned to this single anchor's group.
-                    Useful when the image contains only one type of item with one
-                    identifying code.
-                    - *Without CSV:* you see one card "Materialnummer: &lt;code&gt;" 
-                        with the detected count.
-
-                    - *With CSV:* the count is compared against the expected count
-                      for exactly that material number.
-
-                    **Multiple anchors detected**
-                    Each object is assigned to the closest / most-similar anchor
-                    based on the grouping parameters (proximity, size, shape,
-                    neighborhood). One result card per anchor.
-                    - The *Soft Criteria* under **Grouping** decide how borderline
-                      objects are split between groups — increase *QR Proximity
-                      Influence* if objects should always go to the nearest code,
-                      increase *Neighborhood Influence* if touching objects should
-                      stay together, etc.
-                    - *With CSV:* each detected material number is compared against
-                      its own expected count. Material numbers that appear in the
-                      CSV but were not detected (or vice versa) are flagged in the
-                      failure reasons.
-
-                    > **Tip:** if you expect anchors but none are detected, the tool
-                    > falls back to the "no anchor" variant. Check **Anchor Types**
-                    > to make sure QR / Barcode detection is enabled, and verify the
-                    > codes are readable in the input image.
+                    ### Facts
+                    | | |
+                    |---|---|
+                    | Detection model | **SAM 3** (Segment Anything Model 3, Meta AI, Nov 2025), 860 M parameters |
+                    | SAM 3 training (by Meta) | 4 M concepts, 52 M masks annotated by people + AI, plus 1.4 B synthetic masks |
+                    | Training on our objects | **none** – SAM 3 is used as is (zero-shot) |
+                    | Our part | QR decoding, clean-up rules, grouping by similarity (k-medoids), material memory (stored examples, no neural training) |
+                    | Hardware | runs locally on a laptop CPU, about 10–20 s per image |
+                    | Camera | 5 MP USB camera, 2592 × 1944 px |
+                    | Accuracy (57 test photos, 402 objects) | 96 % of the objects correct, 75 % of the photos counted exactly |
+                    | Accuracy (72 rendered photos of metal parts) | 86 % of the photos counted exactly |
                 """).strip(),
             )
 
@@ -1453,10 +1431,22 @@ with gr.Blocks() as demo:
                         value=False
                     )
 
+                with gr.Accordion("Counting Rules", open=False):
                     qr_carrier_counts = gr.Checkbox(
                         label="Object carrying the code counts",
                         info="Off: the card or label the code is printed on is not counted",
                         value=UI_DEFAULTS["qr_carrier_counts"]
+                    )
+                    min_one_per_code = gr.Checkbox(
+                        label="Every code has at least one object",
+                        info="On: no empty locations on the sheet (an empty shelf would need this off)",
+                        value=UI_DEFAULTS["min_one_per_code"]
+                    )
+                    split_touching = gr.Checkbox(
+                        label="Split touching objects",
+                        info="On: one outline around several objects is split (⚠ please check if unsure). "
+                             "Off: overlapping outlines are joined (objects found in pieces)",
+                        value=UI_DEFAULTS["split_touching"]
                     )
                 with gr.Accordion("Segmentation", open=False):
                     with gr.Row(equal_height=True):
@@ -1477,9 +1467,17 @@ with gr.Blocks() as demo:
                         info="Maximum Object Size",
                         elem_classes=["param-slider"]
                     )
+                    gr.Markdown("")
+                    sam_score_th = gr.Slider(
+                        0.15, 0.5, value=UI_DEFAULTS["sam_score_th"],
+                        step=0.05,
+                        show_label=False,
+                        info="SAM confidence: lower finds more objects, but also more false ones",
+                        elem_classes=["param-slider"]
+                    )
                     gr.HTML("<div style='height:12px;'></div>")
                     
-                with gr.Accordion("Grouping", open=False):
+                with gr.Accordion("Grouping (old assignment)", open=False, visible=LEGACY_GROUPING):
                     with gr.Row(equal_height=True):
                         gr.Markdown("#### Hard Criteria")
                         hardcriteria_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
@@ -1551,7 +1549,7 @@ with gr.Blocks() as demo:
 
                     btn_none.click(lambda: set_all(1), outputs=[size_influence, shape_influence, qr_proximity_influence, neighbor_influence])
 
-                with gr.Accordion("Filtering", open=False):
+                with gr.Accordion("Filtering (old assignment)", open=False, visible=LEGACY_GROUPING):
                     with gr.Row(equal_height=True):
                         gr.Markdown("Outlier Removal Criteria")
                         filter_info_btn = gr.Button("ℹ️", scale=0, min_width=20)
@@ -1663,6 +1661,9 @@ with gr.Blocks() as demo:
             use_shape,
             use_size,
             use_inner_lines,
+            min_one_per_code,
+            split_touching,
+            sam_score_th,
         ],
         outputs=[output_image, output_html],
     ).then(fn=memory_status, outputs=memory_info)

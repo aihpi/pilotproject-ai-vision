@@ -204,3 +204,5 @@ cython_debug/
 .eval_cache/
 # material memory of the app (per preset)
 .memory/
+# live captures of the conference app
+06_live_captures/
