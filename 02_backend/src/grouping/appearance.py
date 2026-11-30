@@ -62,7 +62,10 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
             add(i, int(np.argmin(dist_m[i])))
         return {"groups": groups, "rejected": []}
 
-    labels = _kmedoids(appearance_distances(objs, config.cluster_weights), K)
+    weights = tuple(config.cluster_weights)
+    if len(weights) != 4 or not any(weights):
+        weights = (1.0, 0.0, 0.0, 0.0)  # invalid or all off: fall back to colour
+    labels = _kmedoids(appearance_distances(objs, weights), K)
 
     # cluster -> material: minimise the mean distance of the cluster members to the material's codes
     cost = np.full((K, K), 1e6)
@@ -73,8 +76,18 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
     rows, cols = linear_sum_assignment(cost)
     cluster_to_material = dict(zip(rows, cols))
 
-    for i, c in enumerate(labels):
-        add(i, cluster_to_material[c])
+    material = [int(cluster_to_material[c]) for c in labels]
+    if config.min_one_per_code:
+        # identical-looking objects can leave a cluster empty; give an empty material the nearest object
+        # from a material that has more than one
+        for m in range(K):
+            if m in material:
+                continue
+            donors = [i for i in range(len(objs)) if material.count(material[i]) > 1]
+            if donors:
+                material[min(donors, key=lambda i: dist_m[i, m])] = m
+    for i, m in enumerate(material):
+        add(i, m)
     return {"groups": groups, "rejected": []}
 
 
@@ -117,26 +130,3 @@ def _kmedoids(D, K, iters=50):
             break
         medoids = new
     return np.argmin(D[:, medoids], axis=1)
-
-
-def _kmeans(X, K, seed=0, restarts=10, iters=50):
-    """Plain k-means with k-means++-style spread starts; deterministic for a given seed."""
-    rng = np.random.default_rng(seed)
-    best_sse, best_labels = None, None
-    for _ in range(restarts):
-        centres = [X[rng.integers(len(X))]]
-        for _ in range(1, K):
-            d2 = np.min(((X[:, None] - np.array(centres)[None]) ** 2).sum(-1), axis=1)
-            p = d2 / d2.sum() if d2.sum() > 0 else None
-            centres.append(X[rng.choice(len(X), p=p)])
-        centres = np.array(centres)
-        for _ in range(iters):
-            labels = np.argmin(((X[:, None] - centres[None]) ** 2).sum(-1), axis=1)
-            new = np.array([X[labels == k].mean(0) if (labels == k).any() else centres[k] for k in range(K)])
-            if np.allclose(new, centres):
-                break
-            centres = new
-        sse = float(((X - centres[labels]) ** 2).sum())
-        if best_sse is None or sse < best_sse:
-            best_sse, best_labels = sse, labels
-    return best_labels

@@ -61,7 +61,10 @@ def read_csv(path):
 
 def parse_value(text):
     if "," in text:  # tuple, e.g. cluster_weights=1,1,0,0.5
-        return tuple(float(v) for v in text.split(","))
+        try:
+            return tuple(float(v) for v in text.split(","))
+        except ValueError:
+            return text
     for cast in (int, float):
         try:
             return cast(text)

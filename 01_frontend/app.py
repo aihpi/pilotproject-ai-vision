@@ -129,6 +129,8 @@ def build_config(
     on_default = (1.0, 1.0, 1.0, 0.5)  # inner lines: 0.5 measured best on metal parts
     weights = tuple((w or d) if on else 0.0 for w, d, on in zip(
         preset.config.cluster_weights, on_default, (use_colour, use_shape, use_size, use_inner_lines)))
+    if not any(weights):
+        weights = (1.0, 0.0, 0.0, 0.0)  # all switched off: group by colour
     return dataclasses.replace(
         preset.config,
         alpha=float(qr_proximity_influence),
@@ -1378,9 +1380,10 @@ with gr.Blocks() as demo:
                 gr.Markdown(" ") 
                 gr.Markdown("#### Adjust Parameters")
                 with gr.Accordion("Grouping by Appearance", open=False):
-                    gr.Markdown("Which features tell the materials apart (used when assign_mode is "
-                                "\"appearance\" or \"memory\"). Colourful items: colour + shape; "
-                                "grey/metal parts: add inner lines.")
+                    gr.Markdown("Which features tell the materials apart when objects are grouped (assign_mode "
+                                "\"appearance\"; with \"memory\" for the first grouping step, the memory "
+                                "itself compares colour and shape). Colourful items: colour + shape; "
+                                "grey/metal parts: add inner lines. All off = colour.")
                     use_colour = gr.Checkbox(label="Colour", value=UI_DEFAULTS["use_colour"])
                     use_shape = gr.Checkbox(label="Shape (outline)", value=UI_DEFAULTS["use_shape"])
                     use_size = gr.Checkbox(label="Size", value=UI_DEFAULTS["use_size"])

@@ -31,7 +31,6 @@ class GroupingConfig:
     #               proximity; no rejection
     # "memory":     "appearance" + material memory (reference objects per material from earlier images)
     assign_mode: str = "iterative"
-    cluster_seed: int = 0
     # appearance clustering: weights of (colour, shape, size, inner lines); 0 = feature off.
     # Colour + shape is the general default; inner lines help grey/metal parts (switch on per setup).
     cluster_weights: tuple = (1.0, 1.0, 0.0, 0.0)

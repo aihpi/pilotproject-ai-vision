@@ -10,17 +10,23 @@ def _extract_edge_features(features, mask):
     """Lines inside the object: 8-bin histogram of gradient directions relative to the object's main axis
     (so it does not depend on how the object lies), magnitude-weighted, plus the edge density.
     E.g. a thread gives many lines across the axis, a smooth pin almost none."""
-    inner = cv2.erode(mask.astype(np.uint8), np.ones((_ERODE_PX, _ERODE_PX), np.uint8)) > 0
+    ys, xs = np.where(mask)
+    if xs.size == 0:
+        return {"edge_feat": np.zeros(_BINS + 1, np.float32)}
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    crop = mask[y0:y1, x0:x1].astype(np.uint8)
+    # erode with a zero border so an object touching the image edge loses its outline there too
+    inner = cv2.erode(crop, np.ones((_ERODE_PX, _ERODE_PX), np.uint8),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
     if inner.sum() < 50:
         return {"edge_feat": np.zeros(_BINS + 1, np.float32)}
 
-    ys, xs = np.where(mask)
     pts = np.column_stack([xs, ys]).astype(np.float64)
     _, vecs = np.linalg.eigh(np.cov((pts - pts.mean(0)).T))
     axis = np.arctan2(vecs[1, 1], vecs[0, 1])
 
-    mag = features["grad_mag"][inner]
-    ang = (features["grad_ang"][inner] - axis) % np.pi
+    mag = features["grad_mag"][y0:y1, x0:x1][inner]
+    ang = (features["grad_ang"][y0:y1, x0:x1][inner] - axis) % np.pi
     strong = mag > _EDGE_TH
     hist = np.histogram(ang[strong], bins=_BINS, range=(0, np.pi), weights=mag[strong])[0]
     hist = hist / (hist.sum() + 1e-6)
