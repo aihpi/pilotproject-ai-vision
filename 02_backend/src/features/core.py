@@ -7,6 +7,7 @@ from .size import _extract_size_features
 from .color import _extract_color_features
 from .texture import _extract_texture_features
 from .flags import _extract_flags
+from .edges import _extract_edge_features
 from .utils import _largest_contour
 
 def objects_from_masks(bgr, masks, config: GroupingConfig | None = None, include_distance_transform=False):
@@ -30,6 +31,7 @@ def objects_from_masks(bgr, masks, config: GroupingConfig | None = None, include
             **_extract_color_features(features, mask),
             **_extract_texture_features(features, mask),
             **_extract_flags(features, mask, config),
+            **_extract_edge_features(features, mask),
         }
 
         if include_distance_transform:
@@ -41,10 +43,14 @@ def objects_from_masks(bgr, masks, config: GroupingConfig | None = None, include
 
 def _prepare_image_features(bgr):
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    gx = cv2.Sobel(gray.astype(np.float32), cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray.astype(np.float32), cv2.CV_32F, 0, 1, ksize=3)
     return {
         "lab": cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB),
         "gray": gray,
         "lap": cv2.Laplacian(gray, cv2.CV_32F, ksize=3),
+        "grad_mag": np.hypot(gx, gy),
+        "grad_ang": np.arctan2(gy, gx),
     }
 
 def _extract_geometry(mask):

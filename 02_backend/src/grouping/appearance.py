@@ -1,19 +1,26 @@
 """Appearance-first assignment (assign_mode "appearance").
 
-Inventory assumption: one code = one material, and different materials in the same image differ in
-colour. So the objects are first clustered by colour into as many clusters as there are codes, and only
-then each cluster is matched to a code by proximity (Hungarian assignment). Proximity alone decides only
-when clustering is not meaningful (one code, or not more objects than codes).
+Inventory assumption: one code = one material, and different materials in the same image look
+different. So the objects are first clustered by appearance into as many clusters as there are materials
+(distinct code texts), and only then each cluster is matched to a material by proximity (Hungarian
+assignment). Proximity alone decides only when clustering is not meaningful (one material, or not more
+objects than materials).
 
-Colour features: mean Lab with chroma (a, b) weighted twice as much as lightness, because shading on a
-surface changes lightness more than hue.
+Appearance = weighted sum of pairwise distances (config.cluster_weights = colour, shape, size, edges):
+  colour: mean Lab / (25, 12, 12) - chroma counts twice as much as lightness (shading changes lightness)
+  shape:  3 x (1 - IoU) of the PCA-aligned, area-normalised silhouettes (independent of pose and size)
+  size:   |log area ratio|
+  edges:  L1 distance of the inner-line feature (features/edges.py)
+The raw scales differ between setups (colour distances are much larger on colourful items than on grey
+metal), so a weight is relative to that; switch features per setup rather than fine-tuning numbers.
+Clustering is k-medoids with a deterministic start (PAM BUILD), so the same image always gives the same result.
 """
 from typing import Any, Dict, List
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .state import _dpos
+from .state import _dpos, _canonical_silhouette, _silhouette_distance
 
 _LAB_SCALE = np.array([25.0, 12.0, 12.0], np.float32)
 
@@ -55,8 +62,7 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
             add(i, int(np.argmin(dist_m[i])))
         return {"groups": groups, "rejected": []}
 
-    X = np.stack([o["lab"] / _LAB_SCALE for o in objs])
-    labels = _kmeans(X, K, seed=config.cluster_seed)
+    labels = _kmedoids(appearance_distances(objs, config.cluster_weights), K)
 
     # cluster -> material: minimise the mean distance of the cluster members to the material's codes
     cost = np.full((K, K), 1e6)
@@ -70,6 +76,47 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
     for i, c in enumerate(labels):
         add(i, cluster_to_material[c])
     return {"groups": groups, "rejected": []}
+
+
+def appearance_distances(objs, weights):
+    wc, ws, wa, we = weights
+    n = len(objs)
+    D = np.zeros((n, n))
+    sil = [_canonical_silhouette(o["contour"]) if (ws and o.get("contour") is not None) else None for o in objs]
+    for i in range(n):
+        for j in range(i):
+            d = 0.0
+            if wc:
+                d += wc * float(np.linalg.norm((objs[i]["lab"] - objs[j]["lab"]) / _LAB_SCALE))
+            if ws:
+                d += ws * (3.0 * _silhouette_distance(sil[i], sil[j]) if sil[i] is not None and sil[j] is not None else 3.0)
+            if wa:
+                d += wa * abs(float(np.log(max(objs[i]["area"], 1) / max(objs[j]["area"], 1))))
+            if we:
+                d += we * float(np.abs(objs[i]["edge_feat"] - objs[j]["edge_feat"]).sum())
+            D[i, j] = D[j, i] = d
+    return D
+
+
+def _kmedoids(D, K, iters=50):
+    """k-medoids: deterministic BUILD start (greedy medoids that lower the total cost most), then
+    alternate assignment / medoid update until stable."""
+    n = len(D)
+    medoids = [int(np.argmin(D.sum(1)))]
+    while len(medoids) < K:
+        nearest = D[:, medoids].min(1)
+        gain = [np.maximum(nearest - D[:, c], 0).sum() if c not in medoids else -1.0 for c in range(n)]
+        medoids.append(int(np.argmax(gain)))
+    for _ in range(iters):
+        labels = np.argmin(D[:, medoids], axis=1)
+        new = []
+        for k in range(K):
+            members = np.flatnonzero(labels == k)
+            new.append(int(members[np.argmin(D[np.ix_(members, members)].sum(1))]) if len(members) else medoids[k])
+        if new == medoids:
+            break
+        medoids = new
+    return np.argmin(D[:, medoids], axis=1)
 
 
 def _kmeans(X, K, seed=0, restarts=10, iters=50):

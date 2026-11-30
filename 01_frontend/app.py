@@ -64,6 +64,10 @@ UI_DEFAULTS = {
     "remove_unusual_color":    preset.config.color_weight > 0.0,
     "remove_reflections":      preset.config.use_highlight_reject,
     "qr_carrier_counts":       preset.config.qr_carrier_counts,
+    "use_colour":              preset.config.cluster_weights[0] > 0,
+    "use_shape":               preset.config.cluster_weights[1] > 0,
+    "use_size":                preset.config.cluster_weights[2] > 0,
+    "use_inner_lines":         preset.config.cluster_weights[3] > 0,
 }
 
 
@@ -116,7 +120,15 @@ def build_config(
     remove_unusual_color,
     remove_reflections,
     qr_carrier_counts=True,
+    use_colour=True,
+    use_shape=True,
+    use_size=False,
+    use_inner_lines=False,
 ):
+    # checked feature: the preset's weight, or a measured default if the preset has it off; unchecked: 0
+    on_default = (1.0, 1.0, 1.0, 0.5)  # inner lines: 0.5 measured best on metal parts
+    weights = tuple((w or d) if on else 0.0 for w, d, on in zip(
+        preset.config.cluster_weights, on_default, (use_colour, use_shape, use_size, use_inner_lines)))
     return dataclasses.replace(
         preset.config,
         alpha=float(qr_proximity_influence),
@@ -132,6 +144,7 @@ def build_config(
         use_highlight_reject=bool(remove_reflections),
         color_weight=(preset.config.color_weight or 0.35) if remove_unusual_color else 0.0,
         qr_carrier_counts=bool(qr_carrier_counts),
+        cluster_weights=weights,
     )
 
 
@@ -488,6 +501,10 @@ def run_pipeline(
     use_qr_anchor,
     use_barcode_anchor,
     qr_carrier_counts,
+    use_colour=True,
+    use_shape=True,
+    use_size=False,
+    use_inner_lines=False,
     ):
     if image_path is None:
         return None, "<div style='color:#fca5a5;'>No image chosen.</div>"
@@ -516,6 +533,10 @@ def run_pipeline(
     remove_unusual_color,
     remove_reflections,
     qr_carrier_counts,
+    use_colour,
+    use_shape,
+    use_size,
+    use_inner_lines,
     )
 
     qr_config = QrConfig(
@@ -1356,6 +1377,15 @@ with gr.Blocks() as demo:
                 gr.Markdown(" ") 
                 gr.Markdown(" ") 
                 gr.Markdown("#### Adjust Parameters")
+                with gr.Accordion("Grouping by Appearance", open=False):
+                    gr.Markdown("Which features tell the materials apart (used when assign_mode is "
+                                "\"appearance\" or \"memory\"). Colourful items: colour + shape; "
+                                "grey/metal parts: add inner lines.")
+                    use_colour = gr.Checkbox(label="Colour", value=UI_DEFAULTS["use_colour"])
+                    use_shape = gr.Checkbox(label="Shape (outline)", value=UI_DEFAULTS["use_shape"])
+                    use_size = gr.Checkbox(label="Size", value=UI_DEFAULTS["use_size"])
+                    use_inner_lines = gr.Checkbox(label="Inner lines (thread, edges, print)",
+                                                  value=UI_DEFAULTS["use_inner_lines"])
                 with gr.Accordion("Material Memory", open=False):
                     memory_info = gr.Markdown(memory_status())
                     with gr.Row():
@@ -1580,6 +1610,10 @@ with gr.Blocks() as demo:
             use_qr_anchor,
             use_barcode_anchor,
             qr_carrier_counts,
+            use_colour,
+            use_shape,
+            use_size,
+            use_inner_lines,
         ],
         outputs=[output_image, output_html],
     ).then(fn=memory_status, outputs=memory_info)
