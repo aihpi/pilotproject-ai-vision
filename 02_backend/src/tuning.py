@@ -31,7 +31,7 @@ if str(HERE) not in sys.path:
 
 from config import DEFAULT_PROMPTS  # noqa: E402
 from pipeline import select_masks, prepare_objects, assign_objects  # noqa: E402
-from evaluate import read_csv, load_config, cached_raw, evaluate_points  # noqa: E402
+from evaluate import read_csv, load_config, cached_raw, evaluate_points, filter_score, RAW_FLOOR  # noqa: E402
 
 PROJECT_ROOT = HERE.parents[1]
 
@@ -92,7 +92,10 @@ def _space_full(trial) -> Dict[str, Any]:
     return p
 
 
-SPACES = {"minimal": _space_minimal, "web": _space_web, "full": _space_full}
+SPACES = {"none": lambda trial: {}, "minimal": _space_minimal, "web": _space_web, "full": _space_full}
+
+# SAM score thresholds tried when --tune-sam is set (objects are prepared once per threshold)
+SAM_THRESHOLDS = (0.15, 0.2, 0.25, 0.3, 0.35)
 
 
 def _param_names(space):
@@ -135,27 +138,32 @@ def load_images(args, preset, base_config) -> List[Dict[str, Any]]:
             continue
         print(f"[prepare] {fn}", flush=True)
         bgr = cv2.imread(str(img_path))
+        base_th = getattr(preset, "sam_score_th", 0.3)
+        ths = SAM_THRESHOLDS if args.tune_sam else (base_th,)
         raw = cached_raw(img_path, bgr, None, cache_dir, args.prompts, args.device, args.barcode,
-                         score_th=getattr(preset, "sam_score_th", 0.3))
+                         score_th=min(min(ths), RAW_FLOOR))
         if not raw["qrs"]:
             print(f"[prepare]   no code detected, skipped")
             continue
-        seg = {"qrs": raw["qrs"], **select_masks(raw, preset.min_area_frac, preset.max_area_frac)}
+        variants = {}
+        for th in ths:
+            seg = {"qrs": raw["qrs"], **select_masks(filter_score(raw, th), preset.min_area_frac, preset.max_area_frac)}
+            variants[th] = (seg, prepare_objects(bgr, seg["qrs"], seg["kept"], base_config))
         images.append({
             "name": fn,
             "shape": bgr.shape,
-            "seg": seg,
-            "prepared": prepare_objects(bgr, seg["qrs"], seg["kept"], base_config),
+            "variants": variants,
             "expected": expected[fn],
             "points": points.get(fn, []),
         })
     return images
 
 
-def image_loss(img, config) -> float:
-    res = assign_objects(img["shape"], img["seg"]["qrs"], img["prepared"], config)
+def image_loss(img, config, sam_th) -> float:
+    seg, prepared = img["variants"][sam_th]
+    res = assign_objects(img["shape"], seg["qrs"], prepared, config)
     if img["points"]:
-        outcomes, fps = evaluate_points(img["points"], img["seg"], res)
+        outcomes, fps = evaluate_points(img["points"], seg, res)
         return sum(o != "ok" for _, o in outcomes) + fps["qr_carrier_counted"] + fps["other_counted"]
     got = defaultdict(int)
     for g in res["groups"]:
@@ -163,27 +171,35 @@ def image_loss(img, config) -> float:
     return sum(abs(got.get(a, 0) - n) for a, n in img["expected"].items())
 
 
-def total_loss(images, config) -> float:
-    return sum(image_loss(img, config) for img in images)
+def total_loss(images, config, sam_th) -> float:
+    return sum(image_loss(img, config, sam_th) for img in images)
 
 
-def tune(images, base_config, space, n_trials, seed):
+def tune(images, base_config, base_th, space, n_trials, seed, tune_sam):
+    """Returns (config, sam_score_th) with the lowest loss on `images`."""
     import optuna
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     def objective(trial):
-        return total_loss(images, dataclasses.replace(base_config, **space(trial)))
+        params = space(trial)
+        th = trial.suggest_categorical("sam_score_th", SAM_THRESHOLDS) if tune_sam else base_th
+        return total_loss(images, dataclasses.replace(base_config, **params), th)
 
     study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed))
-    # the base config is always the first candidate, so tuning can never end up worse on the training set
-    study.enqueue_trial({name: getattr(base_config, name) for name in _param_names(space)})
+    # the base settings are always the first candidate, so tuning can never end up worse on the training set
+    first = {name: getattr(base_config, name) for name in _param_names(space)}
+    if tune_sam:
+        first["sam_score_th"] = min(SAM_THRESHOLDS, key=lambda t: abs(t - base_th))
+    study.enqueue_trial(first)
     study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
-    return dataclasses.replace(base_config, **study.best_params), study.best_params
+    best = dict(study.best_params)
+    th = best.pop("sam_score_th", base_th)
+    return dataclasses.replace(base_config, **best), th
 
 
 # --- output --------------------------------------------------------------------------------------
 
-def write_config(path: Path, base_module: str, params: Dict[str, Any], preset, note: str):
+def write_config(path: Path, base_module: str, params: Dict[str, Any], preset, note: str, sam_th=None):
     lines = [
         f'"""Generated by tuning.py from {base_module}. {note}"""',
         "import dataclasses",
@@ -193,7 +209,10 @@ def write_config(path: Path, base_module: str, params: Dict[str, Any], preset, n
         "    base.config,",
     ]
     lines += [f"    {k}={v!r}," for k, v in sorted(params.items())]
-    lines += [")", f"min_area_frac = {preset.min_area_frac!r}", f"max_area_frac = {preset.max_area_frac!r}", ""]
+    lines += [")", f"min_area_frac = {preset.min_area_frac!r}", f"max_area_frac = {preset.max_area_frac!r}"]
+    if sam_th is not None:
+        lines.append(f"sam_score_th = {sam_th!r}")
+    lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -216,6 +235,8 @@ def main() -> None:
     ap.add_argument("--barcode", action="store_true", help="also use barcodes as anchors")
     ap.add_argument("--cache", help="cache folder (default <dir>/.eval_cache, shared with evaluate.py)")
     ap.add_argument("--out", default=str(HERE / "config_tuned.py"), help="where to write the tuned config")
+    ap.add_argument("--tune-sam", action="store_true",
+                    help=f"also tune the SAM score threshold over {SAM_THRESHOLDS} (SAM runs once at the lowest)")
     args = ap.parse_args()
     args.prompts = tuple(p.strip() for p in args.prompts.split(",") if p.strip())
 
@@ -225,7 +246,11 @@ def main() -> None:
     if not images:
         raise SystemExit("No usable images (no code detected anywhere).")
     loss_kind = "object errors" if all(img["points"] for img in images) else "count errors"
-    print(f"\n[tuning] {len(images)} images, loss = {loss_kind}, mode = {args.mode}, trials = {args.trials}")
+    base_th = getattr(preset, "sam_score_th", 0.3)
+    if args.tune_sam:
+        base_th = min(SAM_THRESHOLDS, key=lambda t: abs(t - base_th))
+    print(f"\n[tuning] {len(images)} images, loss = {loss_kind}, mode = {args.mode}, trials = {args.trials}"
+          f"{', SAM threshold tuned' if args.tune_sam else ''}")
 
     all_better, cv_ran = True, False
     if args.folds and args.folds >= 2 and len(images) >= args.folds:
@@ -237,13 +262,13 @@ def main() -> None:
         for f, held in enumerate(folds):
             train = [images[i] for i in order if i not in held]
             test = [images[i] for i in held]
-            tuned, _ = tune(train, base_config, space, args.trials, args.seed + f)
-            base_l, tuned_l = total_loss(test, base_config), total_loss(test, tuned)
+            tuned, th = tune(train, base_config, base_th, space, args.trials, args.seed + f, args.tune_sam)
+            base_l, tuned_l = total_loss(test, base_config, base_th), total_loss(test, tuned, th)
             all_better &= tuned_l < base_l
-            print(f"[cv] fold {f + 1}: {base_l:5.0f} -> {tuned_l:5.0f}  ({len(test)} images)", flush=True)
+            print(f"[cv] fold {f + 1}: {base_l:5.0f} -> {tuned_l:5.0f}  ({len(test)} images, SAM {th})", flush=True)
 
-    tuned, _ = tune(images, base_config, space, args.trials, args.seed)
-    base_l, tuned_l = total_loss(images, base_config), total_loss(images, tuned)
+    tuned, th = tune(images, base_config, base_th, space, args.trials, args.seed, args.tune_sam)
+    base_l, tuned_l = total_loss(images, base_config, base_th), total_loss(images, tuned, th)
     # everything that differs from the base module: tuned values and --set overrides
     params = {f.name: getattr(tuned, f.name) for f in dataclasses.fields(tuned)
               if getattr(tuned, f.name) != getattr(preset.config, f.name)}
@@ -251,9 +276,9 @@ def main() -> None:
                else "NOT better on every held-out fold - do not adopt blindly" if cv_ran
                else "no cross-validation")
     note = f"{loss_kind}: base {base_l:.0f} -> tuned {tuned_l:.0f} on {len(images)} images; {verdict}."
-    write_config(Path(args.out), args.config, params, preset, note)
+    write_config(Path(args.out), args.config, params, preset, note, th if args.tune_sam else None)
     print(f"\n[tuning] all images: {base_l:.0f} -> {tuned_l:.0f}; {verdict}")
-    print(f"[tuning] params: {params}")
+    print(f"[tuning] params: {params}" + (f", sam_score_th: {th}" if args.tune_sam else ""))
     print(f"[tuning] wrote {args.out}")
 
 

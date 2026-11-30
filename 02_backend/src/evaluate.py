@@ -87,6 +87,13 @@ def load_config(module_name, overrides):
 
 
 CACHE_VERSION = "raw-v1"  # bump when QR detection or SAM code changes
+RAW_FLOOR = 0.15  # SAM runs once at this score threshold; higher thresholds are filtered from the cache
+
+
+def filter_score(raw, score_th):
+    """Masks with SAM score >= score_th (same as running SAM with that threshold)."""
+    keep = [i for i, s in enumerate(raw["scores"]) if s >= score_th]
+    return dict(raw, masks=[raw["masks"][i] for i in keep], scores=[raw["scores"][i] for i in keep])
 
 
 def cached_raw(img_path, bgr, rgb, cache_dir, prompts, device="cpu", barcode=False, expected_qrs=None,
@@ -126,7 +133,9 @@ def cached_segmentation(img_path, bgr, rgb, args, preset, cache_dir, expected_qr
     """Same result as pipeline.segment_image, from the raw cache."""
     score_th = getattr(args, "score_th", None)
     score_th = score_th if score_th is not None else getattr(preset, "sam_score_th", 0.3)
-    raw = cached_raw(img_path, bgr, rgb, cache_dir, args.prompts, args.device, args.barcode, expected_qrs, score_th)
+    raw = cached_raw(img_path, bgr, rgb, cache_dir, args.prompts, args.device, args.barcode, expected_qrs,
+                     min(score_th, RAW_FLOOR))
+    raw = filter_score(raw, score_th)
     return {"qrs": raw["qrs"], **select_masks(raw, preset.min_area_frac, preset.max_area_frac)}
 
 
