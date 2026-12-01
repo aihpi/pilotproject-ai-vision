@@ -42,6 +42,9 @@ class GroupingConfig:
     memory_min_refs: int = 5      # references a material needs before the memory is used for it
     memory_lambda: float = 1.0    # weight of proximity vs. appearance when the memory decides
     memory_margin: float = 0.2    # the memory overrides the colour clustering only if clearly better
+    # not counted: objects whose colour + outline match no material in the image (e.g. the white cuff of a
+    # stocking found as its own object); only when every material in the image has memory. None = off
+    memory_reject_cost: Optional[float] = 1.7
 
     # --- overlapping SAM masks ---
     # "union": join every pair where the smaller mask lies >= contain_th inside the other, transitively
