@@ -50,9 +50,9 @@ def _merge_groups_by_qr_text(groups):
     return list(merged.values())
 
 
-def _group_trust(items, masks_u8):
+def _group_trust(items, masks_u8, parts=False):
     if not items:
-        return 1.0
+        return (1.0, 0.0, 0.0) if parts else 1.0
 
     idxk = [o["id"] for o in items]
     touches = [touch_strength_to_group(o["id"], idxk, masks_u8) for o in items]
@@ -64,7 +64,8 @@ def _group_trust(items, masks_u8):
     else:
         size_dev = 0.0
 
-    return float(np.clip(1.0 - (0.5 * avg_touch + 0.5 * size_dev), 0.0, 1.0))
+    trust = float(np.clip(1.0 - (0.5 * avg_touch + 0.5 * size_dev), 0.0, 1.0))
+    return (trust, avg_touch, size_dev) if parts else trust
 
 
 def drop_qr_carriers(masks, qrs, max_area_ratio):
@@ -248,16 +249,28 @@ def assign_objects(image_shape, qrs, prepared, config, memory=None):
     # per-group trust attached to each group dict
     clarity = result.get("clarity", {})
     for g in groups:
-        trust = _group_trust(g["items"], masks_u8)
+        trust, touch, size_dev = _group_trust(g["items"], masks_u8, parts=True)
+        reasons = []
+        if touch > 0.3:
+            reasons.append("objects touch each other")
+        if size_dev > 0.3:
+            reasons.append("sizes vary a lot")
         # how clearly the grouping by appearance separated this group (silhouette; 0.5 -> 0.75 = high)
         s = [clarity[o["id"]] for o in g["items"] if o["id"] in clarity]
         if s:
-            trust = min(trust, float(np.clip(0.25 + np.mean(s), 0.0, 1.0)))
+            sep = float(np.mean(s))
+            trust = min(trust, float(np.clip(0.25 + sep, 0.0, 1.0)))
+            if sep < 0.25:
+                reasons.append("looks like another material in the image")
+            elif sep < 0.5:
+                reasons.append("only partly distinct from another material")
         # a "several objects" decision of the merge step that the image cannot confirm
         g["needs_check"] = any(o.get("ambiguous", False) for o in g["items"])
         if g["needs_check"]:
             trust = min(trust, 0.6)  # at most "moderate"
+            reasons.append("objects were split from one outline")
         g["trust_score"] = trust
+        g["trust_reasons"] = reasons
 
     # overall trust = mean of per-group trusts
     if groups:
