@@ -1331,14 +1331,29 @@ with gr.Blocks() as demo:
                     ### How it works
                     1. **Image** – the camera image of the sheet is straightened and corrected for lens distortion.
                     2. **QR codes** – every code is read (WeChat QR detector in OpenCV, fallback zxing-cpp);
-                       one code = one material.
-                    3. **Finding objects** – SAM 3 outlines every object for the prompt *"foreground object"*.
-                    4. **Cleaning up** – the card carrying a QR code is removed; when one outline encloses several
-                       objects they are split (⚠ *please check* if unsure).
-                    5. **Grouping** – objects that look alike (colour + shape, optionally inner lines) form one group
-                       per material; each group goes to its nearest code. A material memory of earlier images
-                       (colour + outline) corrects mix-ups.
-                    6. **Counting** – objects per material; optionally compared with expected counts from a CSV.
+                       one code text = one material (two codes with the same text count as one material).
+                    3. **Finding objects** – SAM 3 outlines every object for the prompt *"foreground object"*;
+                       outlines below the *SAM confidence* or outside the object size limits are dropped.
+                    4. **Cleaning up** (*Counting Rules*)
+                       - *Object carrying the code counts* **off**: the card the code is printed on is removed
+                         (only if it is at most a few times the size of the code, so a box carrying a code stays).
+                       - *Split touching objects* **on**: when one outline encloses several separate objects, they are
+                         counted separately and marked ⚠ *please check*; **off**: overlapping outlines are joined
+                         into one object (for objects that SAM finds in pieces).
+                    5. **Grouping** (*Grouping by Appearance*) – objects that look alike form one group per material,
+                       each group goes to its nearest code. Checkboxes choose what "look alike" means:
+                       *Colour*, *Shape* (outline, independent of position and size), *Size*, *Inner lines*
+                       (thread, edges, print – useful for grey metal parts). *Every code has at least one object*
+                       **on**: no code stays empty.
+                    6. **Material memory** – remembers colour and outline of every material from earlier images
+                       (up to 60 examples each). It only steps in when a material has at least 5 examples and an
+                       object clearly fits another material better. It learns by itself from objects the tool was
+                       sure about; *Confirm counts* stores all objects of the last image as checked examples,
+                       *Forget last image* undoes the last image, *Reset memory* starts empty (do this after changing
+                       light, camera or background).
+                    7. **Counting** – objects per material, with a reliability per material (lower when materials
+                       look alike, one outline may hold several objects, or objects were split) and the reason;
+                       optionally compared with expected counts from a CSV.
 
                     ### Facts
                     | | |
