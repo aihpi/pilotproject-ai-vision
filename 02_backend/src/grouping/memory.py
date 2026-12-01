@@ -228,4 +228,30 @@ def assign_with_memory(objs, qrs, W, H, config, memory):
                 else:
                     keep.append(o)
             g["items"] = keep
+    if config.min_one_per_code:
+        _fill_empty_materials(groups, qrs, texts, codes_of, known, W, H, config, memory)
     return {"groups": groups, "rejected": rejected, "clarity": base.get("clarity", {})}
+
+
+def _fill_empty_materials(groups, qrs, texts, codes_of, known, W, H, config, memory):
+    """Setup rule 'every code has at least one object' after the memory step: the clustering fills every
+    material, but the memory can move all objects of a material away. An empty material takes the object
+    that fits it best from a material with more than one object (memory cost if the material is known,
+    else distance to its code)."""
+    def dist(o, t):
+        return min(_dpos(0, qrs[k], [o["dist_tf"]], W, H, config) for k in codes_of[t])
+
+    for t in texts:
+        size = {u: sum(len(groups[k]["items"]) for k in codes_of[u]) for u in texts}
+        if size[t]:
+            continue
+        donors = [(k, o) for u in texts if size[u] > 1 for k in codes_of[u] for o in groups[k]["items"]]
+        if not donors:
+            continue
+        if t in known:
+            fit = lambda o: memory.cost(o, t, None, config) + config.memory_lambda * dist(o, t)  # noqa: E731
+        else:
+            fit = lambda o: dist(o, t)  # noqa: E731
+        k, o = min(donors, key=lambda d: fit(d[1]))
+        groups[k]["items"] = [x for x in groups[k]["items"] if x is not o]  # by identity: objects hold arrays
+        groups[min(codes_of[t], key=lambda c: _dpos(0, qrs[c], [o["dist_tf"]], W, H, config))]["items"].append(o)
