@@ -1329,31 +1329,19 @@ with gr.Blocks() as demo:
                 elem_classes=["howto-text"],
                 value=textwrap.dedent("""
                     ### How it works
-                    1. **Image** – the camera image of the sheet is straightened and corrected for lens distortion.
-                    2. **QR codes** – every code is read (WeChat QR detector in OpenCV, fallback zxing-cpp);
-                       one code text = one material (two codes with the same text count as one material).
-                    3. **Finding objects** – SAM 3 outlines every object for the prompt *"foreground object"*;
-                       outlines below the *SAM confidence* or outside the object size limits are dropped.
-                    4. **Cleaning up** (*Counting Rules*)
-                       - *Object carrying the code counts* **off**: the card the code is printed on is removed
-                         (only if it is at most a few times the size of the code, so a box carrying a code stays).
-                       - *Split touching objects* **on**: when one outline encloses several separate objects, they are
-                         counted separately and marked ⚠ *please check*; **off**: overlapping outlines are joined
-                         into one object (for objects that SAM finds in pieces).
-                    5. **Grouping** (*Grouping by Appearance*) – objects that look alike form one group per material,
-                       each group goes to its nearest code. Checkboxes choose what "look alike" means:
-                       *Colour*, *Shape* (outline, independent of position and size), *Size*, *Inner lines*
-                       (thread, edges, print – useful for grey metal parts). *Every code has at least one object*
-                       **on**: no code stays empty.
-                    6. **Material memory** – remembers colour and outline of every material from earlier images
-                       (up to 60 examples each). It only steps in when a material has at least 5 examples and an
-                       object clearly fits another material better. It learns by itself from objects the tool was
-                       sure about; *Confirm counts* stores all objects of the last image as checked examples,
-                       *Forget last image* undoes the last image, *Reset memory* starts empty (do this after changing
-                       light, camera or background).
-                    7. **Counting** – objects per material, with a reliability per material (lower when materials
-                       look alike, one outline may hold several objects, or objects were split) and the reason;
-                       optionally compared with expected counts from a CSV.
+                    1. **Image** – the camera image is straightened and corrected for lens distortion.
+                    2. **QR codes** – each code text is one material.
+                    3. **Objects** – SAM 3 outlines every object; too small, too large or unsure outlines are dropped.
+                    4. **Counting Rules** – *Object carrying the code counts* off: the code card is removed.
+                       *Split touching objects* on: one outline around several objects is split (⚠ *please check*).
+                    5. **Grouping by Appearance** – look-alike objects form a group, each group goes to its nearest
+                       code. You choose what counts: *Colour*, *Shape*, *Size*, *Inner lines*.
+                       *Every code has at least one object* keeps codes from staying empty.
+                    6. **Material memory** – remembers each material from earlier images and corrects clear mistakes.
+                       *Confirm counts* teaches it, *Forget last image* undoes, *Reset memory* starts over
+                       (after changing light, camera or background).
+
+                    Result: objects per material with a reliability and its reason, optionally checked against a CSV.
 
                     ### Facts
                     | | |
