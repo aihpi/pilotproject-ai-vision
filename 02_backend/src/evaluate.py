@@ -70,7 +70,7 @@ def parse_value(text):
             return cast(text)
         except ValueError:
             pass
-    return {"true": True, "false": False}.get(text.lower(), text)
+    return {"true": True, "false": False, "none": None}.get(text.lower(), text)
 
 
 def load_config(module_name, overrides):

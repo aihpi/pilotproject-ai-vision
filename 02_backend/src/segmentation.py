@@ -58,7 +58,7 @@ def filter_masks(
     W,
     min_area_frac=0.0005,
     max_area_frac=0.40,   # drop masks larger than this fraction of the image
-    max_box_frac=0.90,    # drop masks whose bbox spans too much of the image
+    max_box_frac=0.95,    # drop masks whose bbox spans too much of the image
     nms_iou=0.85,
 ):
     """Size filter, then NMS on the remaining masks. H, W: size of the image SAM saw.
@@ -76,6 +76,8 @@ def filter_masks(
             continue
         bw = int(xs.max() - xs.min() + 1)
         bh = int(ys.max() - ys.min() + 1)
+        # a mask reaching (almost) across the whole image is the sheet, the tray or a tray wall;
+        # 0.95 instead of 0.90 keeps a large object lying diagonally (a stocking spanning 92 % of the height)
         if bw > max_box_frac * W or bh > max_box_frac * H:
             dropped.append(mm)
             continue
@@ -99,7 +101,7 @@ def sam3_masks(
     mask_th=0.4,
     min_area_frac=0.0005,
     max_area_frac=0.40,
-    max_box_frac=0.90,
+    max_box_frac=0.95,
     nms_iou=0.85,
     device="cpu",
 ):
