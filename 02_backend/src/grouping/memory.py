@@ -214,4 +214,4 @@ def assign_with_memory(objs, qrs, W, H, config, memory):
             groups[min(codes_of[best_t], key=lambda k: dist[k])]["items"].append(o)
         else:
             groups[k0]["items"].append(o)
-    return {"groups": groups, "rejected": base["rejected"]}
+    return {"groups": groups, "rejected": base["rejected"], "clarity": base.get("clarity", {})}

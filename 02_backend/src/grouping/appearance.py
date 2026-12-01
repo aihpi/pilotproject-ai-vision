@@ -65,7 +65,9 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
     weights = tuple(config.cluster_weights)
     if len(weights) != 4 or not any(weights):
         weights = (1.0, 0.0, 0.0, 0.0)  # invalid or all off: fall back to colour
-    labels = _kmedoids(appearance_distances(objs, weights, config), K)
+    D = appearance_distances(objs, weights, config)
+    labels = _kmedoids(D, K)
+    clarity = _silhouettes(D, labels)  # how clearly each object belongs to its cluster
 
     # cluster -> material: minimise the mean distance of the cluster members to the material's codes
     cost = np.full((K, K), 1e6)
@@ -88,7 +90,27 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
                 material[min(donors, key=lambda i: dist_m[i, m])] = m
     for i, m in enumerate(material):
         add(i, m)
-    return {"groups": groups, "rejected": []}
+    return {"groups": groups, "rejected": [],
+            "clarity": {objs[i]["id"]: float(clarity[i]) for i in range(len(objs))}}
+
+
+def _silhouettes(D, labels):
+    """Silhouette coefficient per object: (b - a) / max(a, b), a = mean distance to its own cluster,
+    b = mean distance to the nearest other cluster. > 0.5 clearly separated, < 0.25 no real separation
+    (Kaufman & Rousseeuw). Objects alone in their cluster get 0 (no evidence either way)."""
+    n = len(D)
+    out = np.zeros(n)
+    for i in range(n):
+        own = (labels == labels[i]) & (np.arange(n) != i)
+        if not own.any():
+            continue
+        a = D[i, own].mean()
+        others = [D[i, labels == c].mean() for c in set(labels.tolist()) if c != labels[i]]
+        if not others:
+            continue
+        b = min(others)
+        out[i] = (b - a) / max(a, b, 1e-9)
+    return out
 
 
 def colour_of(o, config):
