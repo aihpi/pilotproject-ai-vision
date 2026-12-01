@@ -23,6 +23,8 @@ config = GroupingConfig(
     assign_mode="memory",
     # every QR code on the sheet has at least one object next to it
     min_one_per_code=True,
+    # not counting objects that match no material (memory) is not decided yet for the conference
+    memory_reject_cost=None,
 )
 
 # SAM score threshold: lower finds more (Post-its: 0.2 found 396/402 objects) but adds false detections;
