@@ -200,7 +200,8 @@ def analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop):
 
 
 def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0.0, has_qrs=True, group_trust=None,
-                       needs_check=None):
+                       needs_check=None,
+                       group_reasons=None):
     group_trust = group_trust or {}
     needs_check = needs_check or set()
 
@@ -224,7 +225,9 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
         trust_color = "#6d1414"   # red
         trust_bg = "#E06868"
 
-    def _trust_line(score):
+    group_reasons = group_reasons or {}
+
+    def _trust_line(score, key=None):
         if score is None:
             return ""
         if score > 0.75:
@@ -233,7 +236,10 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
             c, lbl = "#ca8a04", "Moderate"
         else:
             c, lbl = "#6d1414", "Low"
-        return f"<div style='margin-top:6px;'>Reliability: <b>{score:.2f}</b> — <span style='color:{c}; font-weight:700;'>{lbl}</span></div>"
+        reasons = group_reasons.get(key, [])
+        why = f" <span style='opacity:0.85;'>({'; '.join(reasons)})</span>" if reasons and score <= 0.75 else ""
+        return (f"<div style='margin-top:6px;'>Reliability: <b>{score:.2f}</b> — "
+                f"<span style='color:{c}; font-weight:700;'>{lbl}</span>{why}</div>")
 
     cards = []
     overall_ok = True
@@ -275,7 +281,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                 </div>
                 <div>Expected Count: <b>{total_expected}</b></div>
                 <div>Actual Count: <b>{total_detected}</b></div>
-                {_trust_line(group_trust.get("[Objektnummer]"))}{_check_line("[Objektnummer]")}
+                {_trust_line(group_trust.get("[Objektnummer]"), "[Objektnummer]")}{_check_line("[Objektnummer]")}
                 {diff_text}
                 <div style="margin-top: 10px; font-weight: 700; color: {border};">
                     {status}
@@ -297,7 +303,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     No QR code detected
                 </div>
                 <div>Detected Count: <b>{total_detected}</b></div>
-                {_trust_line(group_trust.get("[Objektnummer]"))}{_check_line("[Objektnummer]")}
+                {_trust_line(group_trust.get("[Objektnummer]"), "[Objektnummer]")}{_check_line("[Objektnummer]")}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -322,7 +328,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
                     Materialnummer: {qr}
                 </div>
                 <div>Detected Count: <b>{ist}</b></div>
-                {_trust_line(group_trust.get(qr))}{_check_line(qr)}
+                {_trust_line(group_trust.get(qr), qr)}{_check_line(qr)}
                 <div style="margin-top: 10px; font-style: italic; color: #cbd5e1;">
                     No reference data provided.
                 </div>
@@ -368,7 +374,7 @@ def build_result_cards(got, expected_groups, failure_reasons=None, trust_score=0
             </div>
             <div>Expected Count: <b>{soll}</b></div>
             <div>Actual Count: <b>{ist}</b></div>
-            {_trust_line(group_trust.get(qr))}{_check_line(qr)}
+            {_trust_line(group_trust.get(qr), qr)}{_check_line(qr)}
             {diff_text}
             <div style="margin-top: 10px; font-weight: 700; color: {border};">
                 {status}
@@ -585,6 +591,13 @@ def run_pipeline(
         trust_count[key] = trust_count.get(key, 0) + 1
 
     group_trust = {k: trust_sum[k] / trust_count[k] for k in trust_sum}
+    group_reasons = {}
+    for g in groups:
+        key = (g.get("qr") or {}).get("text") or "[Objektnummer]"
+        for r in g.get("trust_reasons", []):
+            group_reasons.setdefault(key, [])
+            if r not in group_reasons[key]:
+                group_reasons[key].append(r)
     needs_check = {((g.get("qr") or {}).get("text") or "[Objektnummer]") for g in groups if g.get("needs_check")}
 
     if csv_file is not None:
@@ -595,7 +608,8 @@ def run_pipeline(
     expected_groups = expected_data.get(filename, {})
     failure_reasons = analyze_failure(groups, rejected, expected_groups, got, nqr, nkept, ndrop)
     result_html = build_result_cards(got, expected_groups, failure_reasons, trust_score, has_qrs=(nqr > 0),
-                                     group_trust=group_trust, needs_check=needs_check)
+                                     group_trust=group_trust, needs_check=needs_check,
+                                     group_reasons=group_reasons)
 
     dbg_rgb = cv2.cvtColor(dbg, cv2.COLOR_BGR2RGB)
     return dbg_rgb, result_html
