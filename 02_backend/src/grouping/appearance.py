@@ -65,7 +65,7 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
     weights = tuple(config.cluster_weights)
     if len(weights) != 4 or not any(weights):
         weights = (1.0, 0.0, 0.0, 0.0)  # invalid or all off: fall back to colour
-    labels = _kmedoids(appearance_distances(objs, weights), K)
+    labels = _kmedoids(appearance_distances(objs, weights, config), K)
 
     # cluster -> material: minimise the mean distance of the cluster members to the material's codes
     cost = np.full((K, K), 1e6)
@@ -91,8 +91,13 @@ def assign_by_appearance(objs: List[Dict[str, Any]], qrs: List[Dict[str, Any]], 
     return {"groups": groups, "rejected": []}
 
 
-def appearance_distances(objs, weights):
+def colour_of(o, config):
+    return o["lab_robust"] if getattr(config, "robust_colour", False) and "lab_robust" in o else o["lab"]
+
+
+def appearance_distances(objs, weights, config=None):
     wc, ws, wa, we = weights
+    col = [colour_of(o, config) for o in objs]
     n = len(objs)
     D = np.zeros((n, n))
     sil = [_canonical_silhouette(o["contour"]) if (ws and o.get("contour") is not None) else None for o in objs]
@@ -100,7 +105,7 @@ def appearance_distances(objs, weights):
         for j in range(i):
             d = 0.0
             if wc:
-                d += wc * float(np.linalg.norm((objs[i]["lab"] - objs[j]["lab"]) / _LAB_SCALE))
+                d += wc * float(np.linalg.norm((col[i] - col[j]) / _LAB_SCALE))
             if ws:
                 d += ws * (3.0 * _silhouette_distance(sil[i], sil[j]) if sil[i] is not None and sil[j] is not None else 3.0)
             if wa:
