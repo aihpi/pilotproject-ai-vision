@@ -150,7 +150,7 @@ Ab `huggingface_hub >= 1.0` heißt das CLI `hf`. Stattdessen `hf auth login` ben
 
 ## Lizenz
 
-Lizenziert unter der Apache License 2.0 — siehe [LICENSE](LICENSE).
+Lizenziert unter der MIT-Lizenz, siehe [LICENSE](LICENSE).
 
 ## Autor
 

@@ -150,7 +150,7 @@ With `huggingface_hub >= 1.0` the CLI was renamed to `hf`. Use `hf auth login` i
 
 ## License
 
-Licensed under the Apache License 2.0 — see [LICENSE](LICENSE).
+Licensed under the MIT License, see [LICENSE](LICENSE).
 
 ## Author
 
