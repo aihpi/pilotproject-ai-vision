@@ -246,10 +246,18 @@ def assign_objects(image_shape, qrs, prepared, config, memory=None):
         groups = _merge_groups_by_qr_text(groups)
 
     # per-group trust attached to each group dict
+    clarity = result.get("clarity", {})
     for g in groups:
-        g["trust_score"] = _group_trust(g["items"], masks_u8)
+        trust = _group_trust(g["items"], masks_u8)
+        # how clearly the grouping by appearance separated this group (silhouette; 0.5 -> 0.75 = high)
+        s = [clarity[o["id"]] for o in g["items"] if o["id"] in clarity]
+        if s:
+            trust = min(trust, float(np.clip(0.25 + np.mean(s), 0.0, 1.0)))
         # a "several objects" decision of the merge step that the image cannot confirm
         g["needs_check"] = any(o.get("ambiguous", False) for o in g["items"])
+        if g["needs_check"]:
+            trust = min(trust, 0.6)  # at most "moderate"
+        g["trust_score"] = trust
 
     # overall trust = mean of per-group trusts
     if groups:
