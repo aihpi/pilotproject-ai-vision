@@ -61,6 +61,7 @@ Any additional hints for using the tool.
 
 ## License
 
+Licensed under the MIT License, see [LICENSE](LICENSE).
 
 ---
 
