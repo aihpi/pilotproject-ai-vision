@@ -34,6 +34,8 @@ class GroupingConfig:
     # appearance clustering: weights of (colour, shape, size, inner lines); 0 = feature off.
     # Colour + shape is the general default; inner lines help grey/metal parts (switch on per setup).
     cluster_weights: tuple = (1.0, 1.0, 0.0, 0.0)
+    # colour without highlights and shadows (median of the middle 70 % of brightness) instead of the mean
+    robust_colour: bool = False
     # setup rule for "appearance"/"memory": every code has at least one object (no empty locations).
     # Off by default: in a real stock an empty location (count 0) is a valid and important result.
     min_one_per_code: bool = False

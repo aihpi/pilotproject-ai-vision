@@ -570,7 +570,7 @@ def run_pipeline(
         score_th=getattr(preset, "sam_score_th", 0.3),
     )
     if config.assign_mode == "memory":
-        MEMORY.learn(groups)
+        MEMORY.learn(groups, config)
         MEMORY.save(MEMORY_PATH)
 
     got = {}

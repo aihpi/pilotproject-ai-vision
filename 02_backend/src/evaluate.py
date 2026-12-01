@@ -255,7 +255,7 @@ def main():
     if config.assign_mode == "memory":
         # memory from the pipeline's own colour-clustering result of OTHER images (no labels used)
         first = dataclasses.replace(config, assign_mode="appearance")
-        entries = [MaterialMemory.entries(assign_objects(shape, seg["qrs"], prep, first)["groups"])
+        entries = [MaterialMemory.entries(assign_objects(shape, seg["qrs"], prep, first)["groups"], config)
                    for _, shape, seg, prep in images]
         for i in range(len(images)):
             mem = MaterialMemory()

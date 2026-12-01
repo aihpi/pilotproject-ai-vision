@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .appearance import assign_by_appearance, _LAB_SCALE
+from .appearance import assign_by_appearance, colour_of, _LAB_SCALE
 from .state import _dpos, _canonical_silhouette, _silhouette_distance, _SILHOUETTE_SIZE
 
 MEMORY_VERSION = 2
@@ -51,6 +51,7 @@ class MaterialMemory:
         self.verified = defaultdict(lambda: deque(maxlen=size))  # text -> (lab, silhouette), confirmed
         self._undo = {}   # (store, text) -> its references before the last change, for forget_last()
         self._last = []   # (text, entry) added by the last learn(), for confirm_last()
+        self._last_image = None  # (groups, config) of the last learn(), for confirm_last()
 
     def count(self, text):
         return len(self.refs.get(text, ())) + len(self.verified.get(text, ()))
@@ -69,19 +70,20 @@ class MaterialMemory:
             self._undo[key] = list((self.refs if store == "u" else self.verified)[text])
 
     @staticmethod
-    def entries(groups):
-        """Confident reference entries (text, lab, silhouette) of one analysed image."""
+    def entries(groups, config=None, include_flagged=False):
+        """Reference entries (text, lab, silhouette) of one analysed image: confident objects only,
+        or all objects when a person confirmed the counts (include_flagged)."""
         out = []
         for g in groups:
             text = (g.get("qr") or {}).get("text")
-            if not text or g.get("needs_check"):
+            if not text or (g.get("needs_check") and not include_flagged):
                 continue
             for o in g["items"]:
-                if o.get("ambiguous") or o.get("contour") is None:
+                if (o.get("ambiguous") and not include_flagged) or o.get("contour") is None:
                     continue
                 sil = _canonical_silhouette(o["contour"])
                 if sil is not None:
-                    out.append((text, np.asarray(o["lab"], np.float32), sil))
+                    out.append((text, np.asarray(colour_of(o, config), np.float32), sil))
         return out
 
     def add_entries(self, entries):
@@ -94,38 +96,46 @@ class MaterialMemory:
             self.refs[text].append(entry)
             self._last.append((text, entry))
 
-    def learn(self, groups):
+    def learn(self, groups, config=None):
         """Add confident objects of an analysed image (groups as returned by the pipeline)."""
-        self.add_entries(self.entries(groups))
+        self.add_entries(self.entries(groups, config))
+        self._last_image = (groups, config)  # a confirmation stores all objects of this image
 
     def confirm_last(self):
-        """A person confirmed the counts of the last image: its references become verified."""
-        moved = 0
+        """A person confirmed the counts of the last image: all its objects become verified references,
+        also those the pipeline was unsure about (please check) - the person has checked them."""
+        if not getattr(self, "_last_image", None):
+            return 0
+        groups, config = self._last_image
+        # the self-learned references of this image move over; flagged objects are added
         for text, entry in self._last:
             self._remember("u", text)
-            self._remember("v", text)
             kept = [e for e in self.refs[text] if e is not entry]
             if len(kept) < len(self.refs[text]):
                 self.refs[text] = deque(kept, maxlen=self.size)
-            self.verified[text].append(entry)
+        moved = 0
+        for text, lab, sil in self.entries(groups, config, include_flagged=True):
+            self._remember("v", text)
+            self.verified[text].append((lab, sil))
             moved += 1
-        self._last = []
+        self._last, self._last_image = [], None
         return moved
 
     def forget_last(self):
         """Undo the last learn() and a confirmation of it (e.g. when the counts were wrong)."""
         for (store, text), before in self._undo.items():
             (self.refs if store == "u" else self.verified)[text] = deque(before, maxlen=self.size)
-        self._undo, self._last = {}, []
+        self._undo, self._last, self._last_image = {}, [], None
 
     def reset(self):
         self.refs.clear()
         self.verified.clear()
-        self._undo, self._last = {}, []
+        self._undo, self._last, self._last_image = {}, [], None
 
-    def cost(self, o, text, sil=None):
+    def cost(self, o, text, sil=None, config=None):
         refs = self._pool(text)
-        col = np.median([np.linalg.norm((o["lab"] - lab) / _LAB_SCALE) for lab, _ in refs]) / 3.0
+        c = colour_of(o, config)
+        col = np.median([np.linalg.norm((c - lab) / _LAB_SCALE) for lab, _ in refs]) / 3.0
         if sil is None and o.get("contour") is not None:
             sil = _canonical_silhouette(o["contour"])
         if sil is None:
@@ -195,7 +205,7 @@ def assign_with_memory(objs, qrs, W, H, config, memory):
             continue
         dist = {k: _dpos(0, q, [o["dist_tf"]], W, H, config) for k, q in enumerate(qrs)}
         sil = _canonical_silhouette(o["contour"]) if o.get("contour") is not None else None
-        cost = {t: memory.cost(o, t, sil) + config.memory_lambda * min(dist[k] for k in codes_of[t])
+        cost = {t: memory.cost(o, t, sil, config) + config.memory_lambda * min(dist[k] for k in codes_of[t])
                 for t in known}
         best_t = min(cost, key=cost.get)
         # override the clustering only when the memory is clearly more convinced; with few or widely
