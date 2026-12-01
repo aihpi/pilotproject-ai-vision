@@ -50,6 +50,11 @@ def _merge_groups_by_qr_text(groups):
     return list(merged.values())
 
 
+# an object this many times larger than the median of the other objects of its group lowers the
+# reliability (conference captures: catches the fused-mask case, ~5 % warnings on single objects)
+FUSED_AREA_RATIO = 1.6
+
+
 def _group_trust(items, masks_u8, parts=False):
     if not items:
         return (1.0, 0.0, 0.0) if parts else 1.0
@@ -264,6 +269,14 @@ def assign_objects(image_shape, qrs, prepared, config, memory=None):
                 reasons.append("looks like another material in the image")
             elif sep < 0.5:
                 reasons.append("only partly distinct from another material")
+        # one outline may hold two objects (e.g. pens lying flush side by side): clearly larger than the
+        # other objects of its group. A warning only - counting by size was measured to be unreliable.
+        items = g["items"]
+        if len(items) >= 2:
+            areas = np.array([o["area"] for o in items], float)
+            if any(areas[k] >= FUSED_AREA_RATIO * np.median(np.delete(areas, k)) for k in range(len(items))):
+                trust = min(trust, 0.6)
+                reasons.append("one outline may contain several objects")
         # a "several objects" decision of the merge step that the image cannot confirm
         g["needs_check"] = any(o.get("ambiguous", False) for o in g["items"])
         if g["needs_check"]:
