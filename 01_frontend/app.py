@@ -1346,7 +1346,7 @@ with gr.Blocks() as demo:
                     ### Facts
                     | | |
                     |---|---|
-                    | Detection model | **SAM 3** (Segment Anything Model 3, Meta AI, Nov 2025), 860 M parameters |
+                    | Detection model | **SAM 3** (Segment Anything Model 3, Meta AI, Nov 2025), 848 M parameters |
                     | SAM 3 training (by Meta) | 4 M concepts, 52 M masks annotated by people + AI, plus 1.4 B synthetic masks |
                     | Training on our objects | **none** – SAM 3 is used as is (zero-shot) |
                     | Our part | QR decoding, clean-up rules, grouping by similarity (k-medoids), material memory (stored examples, no neural training) |
