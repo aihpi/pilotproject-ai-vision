@@ -40,7 +40,7 @@ crop = (0.0, 0.0, 1.0, 1.0)  # x, y, w, h as fraction of the frame
 # wide-angle lens: radial distortion k1 (< 0 = barrel); 0.0 = off. Estimated so the sheet edges become straight
 distortion = -0.24
 # corners of the sheet (tl, tr, br, bl) as fraction of the lens-corrected frame; straightens the view, overrides crop
-corners = [(0.1686, 0.3115), (0.9225, 0.1941), (0.9676, 0.9267), (0.2069, 0.9828)]
+corners = [(0.1686, 0.3115), (0.9145, 0.1941), (0.9596, 0.9267), (0.2069, 0.9828)]
 # white sheet: gamma = 2.2, flatten = True / black board: gamma = 1.0, flatten = False
 gamma = 2.4  # > 1 darkens mid-tones (objects stand out more), 1.0 = unchanged
 flatten = True  # even out uneven lighting across the crop
